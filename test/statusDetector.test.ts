@@ -153,4 +153,66 @@ describe('status detector', () => {
 
     expect(tracker.snapshot().status).toBe('ready');
   });
+
+  it('detects Claude as ready when the prompt returns after a response', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 80,
+      rows: 6
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '✻ Thinking…',
+      '\u001b[6;1H',
+      'Esc to interrupt'
+    ].join(''));
+    expect(tracker.snapshot().status).toBe('running');
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      'Hi! How can I help?',
+      '\u001b[6;1H\u001b[2K',
+      '> '
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: 'Hi! How can I help?'
+    });
+  });
+
+  it('detects the real Claude ready footer after a Hi response instead of stale interrupt chrome', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 12
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '❯ Hi',
+      '\u001b[7;1H',
+      '* Frolicking…',
+      '\u001b[10;1H',
+      'esc to interrupt                       ● high · /effort'
+    ].join(''));
+    expect(tracker.snapshot().status).toBe('running');
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● Hi! 👋 What can I help you with today?',
+      '\u001b[2;1H',
+      '  What would you like to do?',
+      '\u001b[8;1H',
+      '✻ Cogitated for 6s',
+      '\u001b[12;1H',
+      '? for shortcuts · ← for agents'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: 'What would you like to do?'
+    });
+  });
 });

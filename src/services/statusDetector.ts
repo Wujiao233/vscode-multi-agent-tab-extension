@@ -34,7 +34,7 @@ const SPINNER_PATTERN = /^[⠁⠂⠄⡀⢀⠠⠐⠈⠋⠙⠹⠸⠼⠴⠦⠧⠇�
 const WAITING_PATTERN = /\b(do you trust|repair codex local data|do you want|allow this|approve|approval|press enter|continue\?|waiting for|y\/n|yes\/no|confirm|permission|action required)\b/i;
 const WAITING_EXTRACT_PATTERN = /(do you trust|repair codex local data|do you want|allow this|approve|approval|press enter|continue\?|waiting for|y\/n|yes\/no|confirm|permission|action required)\b/i;
 const RUNNING_PATTERN = /\b(starting|working|thinking|running|executing|editing|applying|processing|searching|reading|writing|calling|analyzing|esc to interrupt)\b/i;
-const READY_PATTERN = /(?:^|[\s·•])ready\b|\b(what would you like|how can i help|awaiting|enter a prompt|type your request|idle)\b/i;
+const READY_PATTERN = /(?:^|[\s·•])ready\b|\?\s*for\s*shortcuts\b|\b(what would you like|how can i help|awaiting|enter a prompt|type your request|idle)\b/i;
 
 type StatusCandidate = Extract<SessionStatus, 'ready' | 'running'>;
 
@@ -304,7 +304,16 @@ function isTerminalChromeLine(line: string): boolean {
   if (/^(working|thinking|starting|running)(?:\s*\(|$)/.test(lower)) {
     return true;
   }
+  if (/^(?:[✢✣✤✥✦✧✶✻✽*·]\s*)?(?:frolicking|elucidating|cogitated for|running stop hooks)\b/.test(lower)) {
+    return true;
+  }
   if (/^(?:[·•]\s*)?ready(?:\b|\s|[·•])/.test(lower)) {
+    return true;
+  }
+  if (/^\?\s*for\s*shortcuts\b/.test(lower)) {
+    return true;
+  }
+  if (/^>\s*$/.test(line)) {
     return true;
   }
   if (/^\[multi-agent-[^\]]+\]\s+\d+:[^\s]+/.test(lower)) {

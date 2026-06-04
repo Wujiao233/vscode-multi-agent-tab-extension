@@ -146,7 +146,7 @@ describe('agent pseudoterminal', () => {
         'multi-agent-session-1',
         '-c',
         '/repo',
-        'codex --allow-all'
+        'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex --allow-all'
       ],
       options: {
         cwd: '/repo',
@@ -154,6 +154,34 @@ describe('agent pseudoterminal', () => {
         rows: 24
       }
     });
+  });
+
+  it('hides tmux status before launching custom agent commands', () => {
+    const process = new FakePtyProcess();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const terminal = new AgentPseudoterminal({
+      sessionId: 'session-1',
+      command: {
+        executable: 'codex',
+        args: ['--profile', 'Full Auto'],
+        commandLine: 'codex --profile "Full Auto"'
+      },
+      cwd: '/repo',
+      env: {},
+      persistentSessionName: 'multi-agent-session-1',
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return process;
+      },
+      onOutput: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+
+    expect(spawns[0]?.args.at(-1)).toBe(
+      'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex --profile "Full Auto"'
+    );
   });
 
   it('detaches persistent tmux sessions on terminal disposal and kills them only for explicit session close', () => {

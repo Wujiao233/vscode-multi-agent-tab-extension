@@ -20,7 +20,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     workspaceFolderUri: getPrimaryWorkspaceUri(),
     remoteName: vscode.env.remoteName,
     terminalLocation: vscode.TerminalLocation.Editor,
-    commandFallbackDelayMs: 1500,
     onDidUpdateSession: () => viewProvider.refresh()
   });
   viewProvider = new SessionWebviewProvider({
@@ -54,11 +53,22 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       void terminalManager.handleTerminalClosed(terminal as ManagedTerminal)
         .then(() => viewProvider.refresh());
     }),
-    vscode.window.onDidChangeTerminalState(() => {
-      viewProvider.refresh();
+    vscode.window.onDidOpenTerminal((terminal) => {
+      void terminalManager.handleTerminalOpened(terminal as ManagedTerminal)
+        .then(() => viewProvider.refresh());
+    }),
+    vscode.window.onDidChangeTerminalState((terminal) => {
+      void terminalManager.handleTerminalStateChanged(terminal as ManagedTerminal)
+        .then(() => viewProvider.refresh());
     }),
     vscode.window.onDidStartTerminalShellExecution((event) => {
       void terminalManager.handleTerminalShellExecution(
+        event.terminal as ManagedTerminal,
+        event.execution as ShellExecutionLike
+      );
+    }),
+    vscode.window.onDidEndTerminalShellExecution((event) => {
+      void terminalManager.handleTerminalShellExecutionEnd(
         event.terminal as ManagedTerminal,
         event.execution as ShellExecutionLike
       );

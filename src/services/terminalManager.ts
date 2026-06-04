@@ -5,6 +5,8 @@ import {
   createNodePtyProcess,
   hasTmuxSession,
   isTmuxAvailable,
+  killTmuxSession,
+  type PersistentSessionKiller,
   type PseudoterminalLike,
   type PtyProcessExit,
   type PtySpawnFactory
@@ -50,13 +52,13 @@ export interface TerminalManagerOptions {
   workspaceFolderUri: string;
   remoteName: string | undefined;
   terminalLocation?: unknown;
-  commandFallbackDelayMs?: number;
   onDidUpdateSession?: () => void;
   now?: () => string;
   idFactory?: () => string;
   ptyFactory?: PtySpawnFactory;
   useTmuxPersistence?: boolean;
   tmuxSessionExists?: (sessionName: string) => boolean;
+  persistentSessionKiller?: PersistentSessionKiller;
 }
 
 export interface ShellExecutionLike {
@@ -83,6 +85,7 @@ export class TerminalManager {
   private readonly ptyFactory: PtySpawnFactory;
   private readonly useTmuxPersistence: boolean;
   private readonly tmuxSessionExists: (sessionName: string) => boolean;
+  private readonly persistentSessionKiller: PersistentSessionKiller;
   private readonly removingSessionIds = new Set<string>();
 
   constructor(private readonly options: TerminalManagerOptions) {
@@ -92,6 +95,7 @@ export class TerminalManager {
     this.ptyFactory = options.ptyFactory ?? createNodePtyProcess;
     this.useTmuxPersistence = options.useTmuxPersistence ?? isTmuxAvailable();
     this.tmuxSessionExists = options.tmuxSessionExists ?? hasTmuxSession;
+    this.persistentSessionKiller = options.persistentSessionKiller ?? killTmuxSession;
   }
 
   async startSession(
@@ -117,16 +121,6 @@ export class TerminalManager {
       cwd: startOptions.cwd,
       env
     });
-    const terminal = this.options.terminalApi.createTerminal({
-      name: terminalName,
-      pty,
-      cwd: startOptions.cwd,
-      env,
-      location: this.terminalLocation,
-      isTransient: false
-    });
-
-    this.terminalBySessionId.set(id, terminal);
     const session = await this.options.registry.upsert({
       id,
       profileId: profile.id,
@@ -144,7 +138,22 @@ export class TerminalManager {
       updatedAt: timestamp,
       status: 'running'
     });
+    let terminal: ManagedTerminal;
+    try {
+      terminal = this.options.terminalApi.createTerminal({
+        name: terminalName,
+        pty,
+        cwd: startOptions.cwd,
+        env,
+        location: this.terminalLocation,
+        isTransient: false
+      });
+    } catch (error) {
+      await this.options.registry.remove(id);
+      throw error;
+    }
 
+    this.terminalBySessionId.set(id, terminal);
     this.ptyBySessionId.set(id, pty);
     terminal.show();
 
@@ -161,15 +170,6 @@ export class TerminalManager {
       MULTI_AGENT_PROVIDER: 'terminal',
       MULTI_AGENT_MODEL: 'shell'
     };
-    const terminal = this.options.terminalApi.createTerminal({
-      name: terminalName,
-      cwd: startOptions.cwd,
-      env,
-      location: this.terminalLocation,
-      isTransient: false
-    });
-
-    this.terminalBySessionId.set(id, terminal);
     const session = await this.options.registry.upsert({
       id,
       profileId: 'terminal',
@@ -185,9 +185,23 @@ export class TerminalManager {
       lastOutput: 'Shell ready',
       createdAt: timestamp,
       updatedAt: timestamp,
-      status: 'running'
+      status: 'ready'
     });
+    let terminal: ManagedTerminal;
+    try {
+      terminal = this.options.terminalApi.createTerminal({
+        name: terminalName,
+        cwd: startOptions.cwd,
+        env,
+        location: this.terminalLocation,
+        isTransient: false
+      });
+    } catch (error) {
+      await this.options.registry.remove(id);
+      throw error;
+    }
 
+    this.terminalBySessionId.set(id, terminal);
     terminal.show();
     return session;
   }
@@ -196,21 +210,18 @@ export class TerminalManager {
     for (const session of this.options.registry.list()) {
       let terminal = this.findTerminal(session);
       if (!terminal || terminal.exitStatus) {
-        if (!this.canRecreateSavedTerminal(session)) {
-          await this.options.registry.remove(session.id);
-          continue;
-        }
-        terminal = this.recreateTerminal(session);
-        if (!terminal) {
-          await this.options.registry.remove(session.id);
-          continue;
-        }
+        await this.options.registry.upsert({
+          ...session,
+          status: 'reconnecting',
+          updatedAt: this.now()
+        });
+        continue;
       }
 
       this.terminalBySessionId.set(session.id, terminal);
       await this.options.registry.upsert({
         ...session,
-        status: 'running',
+        status: statusForAvailableTerminal(session),
         updatedAt: this.now()
       });
     }
@@ -222,24 +233,32 @@ export class TerminalManager {
       return false;
     }
 
-    let terminal = session.status === 'reconnecting'
-      ? undefined
-      : this.terminalBySessionId.get(sessionId) ?? this.findTerminal(session);
-    if (!terminal || terminal.exitStatus) {
-      if (!this.canRecreateSavedTerminal(session)) {
-        await this.options.registry.remove(sessionId);
-        return false;
+    let terminal = this.terminalBySessionId.get(sessionId) ?? this.findTerminal(session);
+    const willRecreate = !terminal || terminal.exitStatus;
+    if (willRecreate) {
+      if (isPlainTerminalSession(session)) {
+        terminal = this.recreatePlainTerminal(session);
+      } else {
+        if (!this.canRecreateSavedTerminal(session)) {
+          await this.options.registry.remove(sessionId);
+          return false;
+        }
+        terminal = this.recreateTerminal(session);
       }
-      terminal = this.recreateTerminal(session);
     }
     if (!terminal || terminal.exitStatus) {
-      await this.options.registry.remove(sessionId);
       return false;
     }
 
+    const nextSession = willRecreate && isPlainTerminalSession(session)
+      ? resetPlainTerminalSession(session)
+      : session;
     this.terminalBySessionId.set(sessionId, terminal);
     await this.options.registry.upsert({
-      ...session,
+      ...nextSession,
+      status: willRecreate
+        ? statusForRecreatedTerminal(nextSession)
+        : statusForAvailableTerminal(nextSession),
       updatedAt: this.now()
     });
     terminal.show();
@@ -292,9 +311,12 @@ export class TerminalManager {
     const terminal = this.terminalBySessionId.get(sessionId) ?? this.findTerminal(session);
     this.removingSessionIds.add(sessionId);
     try {
-      this.ptyBySessionId.get(sessionId)?.close({
-        killPersistentSession: this.useTmuxPersistence
-      });
+      const pty = this.ptyBySessionId.get(sessionId);
+      if (pty) {
+        pty.close({ killPersistentSession: this.useTmuxPersistence });
+      } else {
+        this.killPersistentSession(session);
+      }
       terminal?.dispose?.();
       this.ptyBySessionId.delete(sessionId);
       this.outputTrackerBySessionId.delete(sessionId);
@@ -319,14 +341,46 @@ export class TerminalManager {
 
     this.removingSessionIds.add(session.id);
     try {
-      this.ptyBySessionId.get(session.id)?.close({
-        killPersistentSession: this.useTmuxPersistence
-      });
+      const pty = this.ptyBySessionId.get(session.id);
+      if (pty) {
+        pty.close({ killPersistentSession: this.useTmuxPersistence });
+      } else {
+        this.killPersistentSession(session);
+      }
       this.clearRuntimeSessionState(session.id);
       await this.options.registry.remove(session.id);
     } finally {
       this.removingSessionIds.delete(session.id);
     }
+  }
+
+  async handleTerminalOpened(terminal: ManagedTerminal): Promise<void> {
+    const session = this.findSessionForTerminal(terminal);
+    if (!session) {
+      if (isManagedTerminal(terminal)) {
+        terminal.dispose?.();
+      }
+      return;
+    }
+
+    this.terminalBySessionId.set(session.id, terminal);
+    await this.options.registry.upsert({
+      ...session,
+      status: statusForAvailableTerminal(session),
+      updatedAt: this.now()
+    });
+    this.options.onDidUpdateSession?.();
+  }
+
+  async handleTerminalStateChanged(terminal: ManagedTerminal): Promise<void> {
+    if (!terminal.exitStatus) {
+      return;
+    }
+    const session = this.findSessionForTerminal(terminal);
+    if (!session || session.profileId === 'terminal') {
+      return;
+    }
+    await this.removeSession(session.id);
   }
 
   async handleTerminalShellExecution(
@@ -340,26 +394,54 @@ export class TerminalManager {
 
     const commandLine = execution.commandLine.value.trim();
     const agent = detectAgentCommand(commandLine);
-    if (agent) {
-      await this.options.registry.upsert({
-        ...session,
-        profileId: agent.provider,
-        profileLabel: agent.label,
-        provider: agent.provider,
-        model: agent.model,
-        context: 'manual',
-        cwd: execution.cwd?.fsPath ?? session.cwd,
-        commandLine,
-        lastOutput: `Running ${commandLine}`,
-        status: 'running',
-        updatedAt: this.now()
-      });
-      this.options.onDidUpdateSession?.();
-    }
+    const processName = agent?.label ?? readCommandName(commandLine);
+    await this.options.registry.upsert({
+      ...session,
+      profileId: agent?.provider ?? session.profileId,
+      profileLabel: processName,
+      provider: agent?.provider ?? 'terminal',
+      model: agent?.model ?? session.model,
+      context: session.profileId === 'terminal' || session.context === 'manual'
+        ? 'manual'
+        : session.context,
+      cwd: execution.cwd?.fsPath ?? session.cwd,
+      commandLine,
+      lastOutput: `Running ${commandLine}`,
+      status: 'running',
+      updatedAt: this.now()
+    });
+    this.options.onDidUpdateSession?.();
 
     for await (const output of execution.read()) {
       await this.recordTerminalOutput(session.id, output);
     }
+  }
+
+  async handleTerminalShellExecutionEnd(
+    terminal: ManagedTerminal,
+    execution: ShellExecutionLike
+  ): Promise<void> {
+    const session = this.findSessionForTerminal(terminal);
+    if (!session) {
+      return;
+    }
+
+    const commandLine = execution.commandLine.value.trim();
+    const resetManualTerminal = session.context === 'manual';
+    await this.options.registry.upsert({
+      ...session,
+      profileId: resetManualTerminal ? 'terminal' : session.profileId,
+      profileLabel: resetManualTerminal ? 'Terminal' : session.profileLabel,
+      provider: resetManualTerminal ? 'terminal' : session.provider,
+      model: resetManualTerminal ? 'shell' : session.model,
+      commandLine: resetManualTerminal ? undefined : session.commandLine,
+      lastOutput: `${commandLine || session.profileLabel} exited`,
+      status: 'ready',
+      updatedAt: this.now()
+    });
+    this.outputTrackerBySessionId.delete(session.id);
+    this.outputUpdateBySessionId.delete(session.id);
+    this.options.onDidUpdateSession?.();
   }
 
   async recordTerminalOutput(sessionId: string, output: string): Promise<void> {
@@ -425,6 +507,7 @@ export class TerminalManager {
         ? createPersistentSessionName(options.sessionId)
         : undefined,
       ptyFactory: this.ptyFactory,
+      persistentSessionKiller: this.persistentSessionKiller,
       onOutput: (sessionId, data) => this.recordTerminalOutput(sessionId, data),
       onDimensionsChange: (sessionId, dimensions) => this.resizeOutputTracker(sessionId, dimensions),
       onExit: (sessionId, exit) => this.handlePtyExit(sessionId, exit)
@@ -436,13 +519,13 @@ export class TerminalManager {
       return undefined;
     }
 
-    const command = splitCommandLine(session.commandLine);
     const env = {
       MULTI_AGENT_SESSION_ID: session.id,
       MULTI_AGENT_PROFILE: session.profileId,
       MULTI_AGENT_PROVIDER: session.provider,
       MULTI_AGENT_MODEL: session.model
     };
+    const command = splitCommandLine(session.commandLine);
     const pty = this.createAgentPty({
       sessionId: session.id,
       commandLine: session.commandLine,
@@ -460,6 +543,24 @@ export class TerminalManager {
       isTransient: false
     });
     this.ptyBySessionId.set(session.id, pty);
+    this.terminalBySessionId.set(session.id, terminal);
+    return terminal;
+  }
+
+  private recreatePlainTerminal(session: AgentSessionRecord): ManagedTerminal {
+    const env = {
+      MULTI_AGENT_SESSION_ID: session.id,
+      MULTI_AGENT_PROFILE: 'terminal',
+      MULTI_AGENT_PROVIDER: 'terminal',
+      MULTI_AGENT_MODEL: 'shell'
+    };
+    const terminal = this.options.terminalApi.createTerminal({
+      name: session.terminalName,
+      cwd: session.cwd,
+      env,
+      location: this.terminalLocation,
+      isTransient: false
+    });
     this.terminalBySessionId.set(session.id, terminal);
     return terminal;
   }
@@ -504,10 +605,18 @@ export class TerminalManager {
   }
 
   private canRecreateSavedTerminal(session: AgentSessionRecord): boolean {
-    if (!session.commandLine || !this.useTmuxPersistence) {
-      return false;
+    return Boolean(
+      session.commandLine
+      && !isPlainTerminalSession(session)
+      && this.shouldKeepPersistentSession(session.id)
+    );
+  }
+
+  private killPersistentSession(session: AgentSessionRecord): void {
+    if (!this.useTmuxPersistence || isPlainTerminalSession(session)) {
+      return;
     }
-    return this.shouldKeepPersistentSession(session.id);
+    this.persistentSessionKiller(createPersistentSessionName(session.id));
   }
 
   private async markSessionReconnecting(
@@ -569,10 +678,54 @@ function mergeProcessEnv(overrides: Record<string, string>): Record<string, stri
 
 function getTerminalSessionId(terminal: ManagedTerminal): string | undefined {
   const options = terminal.creationOptions;
-  if (!options || !('env' in options)) {
-    return undefined;
+  if (options && 'env' in options && options.env?.MULTI_AGENT_SESSION_ID) {
+    return options.env.MULTI_AGENT_SESSION_ID;
   }
-  return options.env?.MULTI_AGENT_SESSION_ID;
+  return parseManagedTerminalSessionId(terminal.name);
+}
+
+function parseManagedTerminalSessionId(name: string): string | undefined {
+  const match = /^(?:Agent: .+|Terminal) \[([^\]]+)\]$/.exec(name);
+  return match?.[1];
+}
+
+function isManagedTerminal(terminal: ManagedTerminal): boolean {
+  return getTerminalSessionId(terminal) !== undefined;
+}
+
+function isPlainTerminalSession(session: AgentSessionRecord): boolean {
+  return /^Terminal \[[^\]]+\]$/.test(session.terminalName)
+    || session.profileId === 'terminal';
+}
+
+function resetPlainTerminalSession(session: AgentSessionRecord): AgentSessionRecord {
+  return {
+    ...session,
+    profileId: 'terminal',
+    profileLabel: 'Terminal',
+    provider: 'terminal',
+    model: 'shell',
+    context: 'manual',
+    commandLine: undefined,
+    lastOutput: 'Shell ready'
+  };
+}
+
+function statusForAvailableTerminal(session: AgentSessionRecord): AgentSessionRecord['status'] {
+  if (isPlainTerminalSession(session) && !session.commandLine) {
+    return 'ready';
+  }
+  if (session.status === 'reconnecting') {
+    return 'running';
+  }
+  if (session.profileId === 'terminal' && !session.commandLine) {
+    return 'ready';
+  }
+  return session.status;
+}
+
+function statusForRecreatedTerminal(session: AgentSessionRecord): AgentSessionRecord['status'] {
+  return isPlainTerminalSession(session) ? 'ready' : 'running';
 }
 
 function splitCommandLine(commandLine: string): { executable: string; args: string[] } {
@@ -670,4 +823,13 @@ function readModelArg(args: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+function readCommandName(commandLine: string): string {
+  try {
+    const { executable } = splitCommandLine(commandLine);
+    return executable.split(/[\\/]/).at(-1) || executable || 'Terminal';
+  } catch {
+    return 'Terminal';
+  }
 }

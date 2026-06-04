@@ -2,7 +2,7 @@
   "name": "vscode-multi-agent-tab-extension",
   "displayName": "Multi Agent Sessions",
   "description": "Launch and reconnect Codex, Claude, and other code-agent sessions from a VS Code activity-bar view.",
-  "version": "0.0.2",
+  "version": "0.0.9",
   "publisher": "local-dev",
   "private": true,
   "license": "UNLICENSED",
@@ -139,6 +139,12 @@
         }
       }
     },
+    "configurationDefaults": {
+      "terminal.integrated.commandsToSkipShell": [
+        "workbench.action.terminal.copySelection",
+        "workbench.action.showCommands"
+      ]
+    },
     "viewsContainers": {
       "activitybar": [
         {
@@ -187,6 +193,18 @@
         "command": "multiAgentSessions.focus",
         "key": "ctrl+alt+a ctrl+alt+s",
         "mac": "cmd+alt+a cmd+alt+s"
+      },
+      {
+        "command": "workbench.action.terminal.copySelection",
+        "key": "ctrl+c",
+        "mac": "cmd+c",
+        "when": "terminalFocus && terminalTextSelected"
+      },
+      {
+        "command": "workbench.action.showCommands",
+        "key": "ctrl+shift+p",
+        "mac": "shift+cmd+p",
+        "when": "terminalFocus"
       }
     ]
   },

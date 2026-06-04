@@ -32,7 +32,7 @@ class FakeTerminal implements ManagedTerminal {
   public readonly creationOptions: TerminalOptions;
   public exitStatus: { code: number | undefined; reason?: string } | undefined;
   public shown = false;
-  public sentText: string[] = [];
+  public sentText: Array<{ text: string; shouldExecute?: boolean }> = [];
 
   constructor(options: TerminalOptions) {
     this.name = options.name;
@@ -43,8 +43,8 @@ class FakeTerminal implements ManagedTerminal {
     this.shown = true;
   }
 
-  sendText(text: string): void {
-    this.sentText.push(text);
+  sendText(text: string, shouldExecute?: boolean): void {
+    this.sentText.push({ text, shouldExecute });
   }
 
   dispose(): void {
@@ -137,14 +137,13 @@ describe('terminal manager', () => {
     });
 
     const session = await manager.startSession(codex, { cwd: '/repo' });
-    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
-
     expect(terminalApi.terminals[0].creationOptions).toMatchObject({
       location: 'editor',
       cwd: '/repo'
     });
     expect(terminalApi.terminals[0].creationOptions.pty).toBeDefined();
     expect(terminalApi.terminals[0].creationOptions.shellPath).toBeUndefined();
+    expect(terminalApi.terminals[0].creationOptions.shellArgs).toBeUndefined();
     expect(terminalApi.terminals[0].creationOptions.env).toMatchObject({
       MULTI_AGENT_SESSION_ID: 'session-1',
       MULTI_AGENT_PROVIDER: 'codex',
@@ -160,6 +159,7 @@ describe('terminal manager', () => {
       remoteName: 'ssh-remote'
     });
     expect(session.status).toBe('running');
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
     expect(spawns[0]).toMatchObject({
       executable: 'tmux',
       args: [
@@ -169,12 +169,12 @@ describe('terminal manager', () => {
         'multi-agent-session-1',
         '-c',
         '/repo',
-        'codex'
+        'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex'
       ]
     });
   });
 
-  it('starts custom profiles by splitting the configured command into shell path and args', async () => {
+  it('starts custom profiles through the owned pseudoterminal command line', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
     const ptyProcess = new FakePtyProcess();
@@ -201,8 +201,12 @@ describe('terminal manager', () => {
       context: 'full-auto'
     }, { cwd: '/repo' });
     terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
-
-    expect(spawns[0].args.at(-1)).toBe('codex --allow-all --profile "Full Auto"');
+    expect(spawns[0].args.at(-1)).toBe(
+      'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex --allow-all --profile "Full Auto"'
+    );
+    expect(terminalApi.terminals[0].creationOptions.pty).toBeDefined();
+    expect(terminalApi.terminals[0].creationOptions.shellPath).toBeUndefined();
+    expect(terminalApi.terminals[0].creationOptions.shellArgs).toBeUndefined();
     expect(terminalApi.terminals[0].sentText).toEqual([]);
   });
 
@@ -250,7 +254,7 @@ describe('terminal manager', () => {
     expect(terminalApi.terminals[0].shown).toBe(true);
   });
 
-  it('removes saved sessions when no VS Code terminal can be found', async () => {
+  it('keeps saved direct agent sessions during reload when VS Code has not restored terminals yet', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     await registry.upsert({
       id: 'session-1',
@@ -279,10 +283,67 @@ describe('terminal manager', () => {
 
     await manager.reconcileOnActivate();
 
-    expect(registry.get('session-1')).toBeUndefined();
+    expect(registry.get('session-1')).toMatchObject({
+      id: 'session-1',
+      status: 'reconnecting',
+      updatedAt: '2026-06-04T00:00:01.000Z'
+    });
   });
 
-  it('does not rerun saved command lines when neither a VS Code terminal nor tmux session exists', async () => {
+  it('attaches a delayed restored direct agent terminal instead of recreating the command', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    await registry.upsert({
+      id: 'session-1',
+      profileId: 'codex',
+      profileLabel: 'Codex',
+      provider: 'codex',
+      model: 'gpt-5.5',
+      context: 'workspace',
+      workspaceFolderUri: 'file:///repo',
+      cwd: '/repo',
+      remoteName: 'ssh-remote',
+      terminalName: 'Agent: Codex gpt-5.5 [session-1]',
+      commandLine: 'codex',
+      createdAt: '2026-06-04T00:00:00.000Z',
+      updatedAt: '2026-06-04T00:00:00.000Z',
+      status: 'reconnecting'
+    });
+    const terminalApi = new FakeTerminalApi();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: 'ssh-remote',
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: true,
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return new FakePtyProcess();
+      },
+      tmuxSessionExists: () => false
+    });
+
+    await manager.reconcileOnActivate();
+    terminalApi.createTerminal({
+      name: 'Agent: Codex gpt-5.5 [session-1]',
+      location: 'editor',
+      env: { MULTI_AGENT_SESSION_ID: 'session-1' }
+    });
+    const opened = await manager.openSession('session-1');
+
+    expect(opened).toBe(true);
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'running',
+      updatedAt: '2026-06-04T00:00:01.000Z'
+    });
+    expect(terminalApi.terminals).toHaveLength(1);
+    expect(terminalApi.terminals[0].shown).toBe(true);
+    expect(spawns).toEqual([]);
+  });
+
+  it('does not rerun saved direct agent command lines when no terminal or tmux session exists', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     await registry.upsert({
       id: 'session-1',
@@ -326,10 +387,64 @@ describe('terminal manager', () => {
     expect(spawns).toEqual([]);
   });
 
-  it('keeps persistent sessions after a terminal client exits so reload can reattach without dropping the list item', async () => {
+  it('reattaches a reconnecting direct agent to its existing tmux session', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    await registry.upsert({
+      id: 'session-1',
+      profileId: 'codex',
+      profileLabel: 'Codex',
+      provider: 'codex',
+      model: 'gpt-5.5',
+      context: 'workspace',
+      workspaceFolderUri: 'file:///repo',
+      cwd: '/repo',
+      remoteName: 'ssh-remote',
+      terminalName: 'Agent: Codex gpt-5.5 [session-1]',
+      commandLine: 'codex',
+      createdAt: '2026-06-04T00:00:00.000Z',
+      updatedAt: '2026-06-04T00:00:00.000Z',
+      status: 'reconnecting'
+    });
+    const terminalApi = new FakeTerminalApi();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: 'ssh-remote',
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: true,
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return new FakePtyProcess();
+      },
+      tmuxSessionExists: () => true
+    });
+
+    const opened = await manager.openSession('session-1');
+
+    expect(opened).toBe(true);
+    expect(registry.get('session-1')).toMatchObject({ status: 'running' });
+    expect(terminalApi.terminals).toHaveLength(1);
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
+    expect(spawns[0]).toMatchObject({
+      executable: 'tmux',
+      args: [
+        'new-session',
+        '-A',
+        '-s',
+        'multi-agent-session-1',
+        '-c',
+        '/repo',
+        'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex'
+      ]
+    });
+  });
+
+  it('keeps direct agent sessions as tmux-backed pseudoterminals with command output tracking', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
-    const ptyProcesses = [new FakePtyProcess(), new FakePtyProcess()];
     const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
     const manager = new TerminalManager({
       registry,
@@ -341,27 +456,20 @@ describe('terminal manager', () => {
       useTmuxPersistence: true,
       ptyFactory: (executable, args, options) => {
         spawns.push({ executable, args, options });
-        return ptyProcesses[spawns.length - 1];
+        return new FakePtyProcess();
       },
       tmuxSessionExists: () => true
     });
 
     await manager.startSession(codex, { cwd: '/repo' });
+
+    expect(terminalApi.terminals).toHaveLength(1);
+    expect(terminalApi.terminals[0].creationOptions.pty).toBeDefined();
+    expect(terminalApi.terminals[0].creationOptions.shellPath).toBeUndefined();
+    expect(terminalApi.terminals[0].creationOptions.shellArgs).toBeUndefined();
+    expect(terminalApi.terminals[0].sentText).toEqual([]);
     terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
-    ptyProcesses[0].emitExit({ exitCode: 0 });
-    await Promise.resolve();
-
-    expect(registry.get('session-1')).toMatchObject({
-      status: 'reconnecting'
-    });
-
-    await manager.openSession('session-1');
-    terminalApi.terminals[1].creationOptions.pty?.open({ columns: 100, rows: 30 });
-
-    expect(terminalApi.terminals).toHaveLength(2);
-    expect(terminalApi.terminals[1].shown).toBe(true);
-    expect(spawns).toHaveLength(2);
-    expect(spawns[1]).toMatchObject({
+    expect(spawns[0]).toMatchObject({
       executable: 'tmux',
       args: [
         'new-session',
@@ -370,12 +478,15 @@ describe('terminal manager', () => {
         'multi-agent-session-1',
         '-c',
         '/repo',
-        'codex'
+        'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex'
       ]
+    });
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'running'
     });
   });
 
-  it('removes and kills a persistent session immediately when the VS Code terminal tab closes', async () => {
+  it('removes direct agent sessions immediately when the VS Code terminal tab closes', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
     const ptyProcess = new FakePtyProcess();
@@ -392,12 +503,57 @@ describe('terminal manager', () => {
     });
 
     await manager.startSession(codex, { cwd: '/repo' });
-    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
 
     await manager.handleTerminalClosed(terminalApi.terminals[0]);
 
     expect(registry.get('session-1')).toBeUndefined();
-    expect(ptyProcess.killed).toBe(true);
+    expect(ptyProcess.killed).toBe(false);
+  });
+
+  it('disposes exited direct agent terminals and removes their left-list item', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'session-1',
+      useTmuxPersistence: false
+    });
+    await manager.startSession(codex, { cwd: '/repo' });
+
+    terminalApi.terminals[0].exitStatus = { code: 0, reason: 'Process' };
+    await manager.handleTerminalStateChanged(terminalApi.terminals[0]);
+
+    expect(registry.get('session-1')).toBeUndefined();
+    expect(terminalApi.terminals[0].exitStatus).toEqual({ code: undefined, reason: 'Extension' });
+  });
+
+  it('opens an existing ready Codex session without forcing a transient running state', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'session-1',
+      useTmuxPersistence: false
+    });
+    await manager.startSession(codex, { cwd: '/repo' });
+    await manager.recordTerminalOutput('session-1', 'Ready');
+
+    const opened = await manager.openSession('session-1');
+
+    expect(opened).toBe(true);
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'ready',
+      lastOutput: 'Starting Codex'
+    });
+    expect(terminalApi.terminals[0].shown).toBe(true);
   });
 
   it('starts a plain terminal session that can be classified as Codex from shell execution', async () => {
@@ -436,6 +592,328 @@ describe('terminal manager', () => {
       commandLine: 'codex --model gpt-5.5',
       status: 'running',
       lastOutput: 'Running command: npm test'
+    });
+  });
+
+  it('renames plain terminal sessions to the running process and resets after the command ends', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    const execution = {
+      commandLine: { value: 'codex --model gpt-5.5', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo' },
+      read: async function* () {
+        yield 'Ready\n';
+      }
+    };
+    await manager.handleTerminalShellExecution(terminalApi.terminals[0], execution);
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'codex',
+      profileLabel: 'Codex',
+      status: 'ready'
+    });
+
+    await manager.handleTerminalShellExecutionEnd(terminalApi.terminals[0], execution);
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'terminal',
+      profileLabel: 'Terminal',
+      model: 'shell',
+      commandLine: undefined,
+      status: 'ready'
+    });
+
+    const npmExecution = {
+      commandLine: { value: 'npm test', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo' },
+      read: async function* () {
+        yield 'running tests\n';
+      }
+    };
+    await manager.handleTerminalShellExecution(terminalApi.terminals[0], npmExecution);
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'terminal',
+      profileLabel: 'npm',
+      status: 'running'
+    });
+
+    await manager.handleTerminalShellExecutionEnd(terminalApi.terminals[0], npmExecution);
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'terminal',
+      profileLabel: 'Terminal',
+      status: 'ready'
+    });
+  });
+
+  it('keeps an idle plain terminal ready when switching away and opening it again', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    expect(registry.get('terminal-1')).toMatchObject({
+      profileLabel: 'Terminal',
+      status: 'ready'
+    });
+
+    await manager.openSession('terminal-1');
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      profileLabel: 'Terminal',
+      status: 'ready'
+    });
+  });
+
+  it('recovers a stale idle plain terminal that was previously stuck running', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    await registry.upsert({
+      id: 'terminal-1',
+      profileId: 'terminal',
+      profileLabel: 'Terminal',
+      provider: 'terminal',
+      model: 'shell',
+      context: 'manual',
+      workspaceFolderUri: 'file:///repo',
+      cwd: '/repo',
+      remoteName: undefined,
+      terminalName: 'Terminal [terminal-1]',
+      commandLine: undefined,
+      lastOutput: 'Shell ready',
+      createdAt: '2026-06-04T00:00:00.000Z',
+      updatedAt: '2026-06-04T00:00:00.000Z',
+      status: 'running'
+    });
+    const terminalApi = new FakeTerminalApi();
+    terminalApi.createTerminal({
+      name: 'Terminal [terminal-1]',
+      location: 'editor',
+      env: { MULTI_AGENT_SESSION_ID: 'terminal-1' }
+    });
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: false
+    });
+
+    await manager.openSession('terminal-1');
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      profileLabel: 'Terminal',
+      commandLine: undefined,
+      status: 'ready'
+    });
+  });
+
+  it('attaches a delayed restored plain terminal after reload instead of showing unavailable', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    await registry.upsert({
+      id: 'terminal-1',
+      profileId: 'terminal',
+      profileLabel: 'Terminal',
+      provider: 'terminal',
+      model: 'shell',
+      context: 'manual',
+      workspaceFolderUri: 'file:///repo',
+      cwd: '/repo',
+      remoteName: undefined,
+      terminalName: 'Terminal [terminal-1]',
+      commandLine: undefined,
+      lastOutput: 'Shell ready',
+      createdAt: '2026-06-04T00:00:00.000Z',
+      updatedAt: '2026-06-04T00:00:00.000Z',
+      status: 'running'
+    });
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: false
+    });
+
+    await manager.reconcileOnActivate();
+    terminalApi.createTerminal({
+      name: 'Terminal [terminal-1]',
+      location: 'editor',
+      env: { MULTI_AGENT_SESSION_ID: 'terminal-1' }
+    });
+    const opened = await manager.openSession('terminal-1');
+
+    expect(opened).toBe(true);
+    expect(terminalApi.terminals).toHaveLength(1);
+    expect(terminalApi.terminals[0].shown).toBe(true);
+    expect(registry.get('terminal-1')).toMatchObject({
+      profileLabel: 'Terminal',
+      commandLine: undefined,
+      status: 'ready'
+    });
+  });
+
+  it('recreates a plain terminal shell when no restored terminal is available after reload', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    await registry.upsert({
+      id: 'terminal-1',
+      profileId: 'terminal',
+      profileLabel: 'Terminal',
+      provider: 'terminal',
+      model: 'shell',
+      context: 'manual',
+      workspaceFolderUri: 'file:///repo',
+      cwd: '/repo',
+      remoteName: undefined,
+      terminalName: 'Terminal [terminal-1]',
+      commandLine: undefined,
+      lastOutput: 'Shell ready',
+      createdAt: '2026-06-04T00:00:00.000Z',
+      updatedAt: '2026-06-04T00:00:00.000Z',
+      status: 'reconnecting'
+    });
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: false
+    });
+
+    const opened = await manager.openSession('terminal-1');
+
+    expect(opened).toBe(true);
+    expect(terminalApi.terminals).toHaveLength(1);
+    expect(terminalApi.terminals[0].creationOptions).toMatchObject({
+      name: 'Terminal [terminal-1]',
+      cwd: '/repo',
+      env: { MULTI_AGENT_SESSION_ID: 'terminal-1' }
+    });
+    expect(terminalApi.terminals[0].creationOptions.pty).toBeUndefined();
+    expect(terminalApi.terminals[0].shown).toBe(true);
+    expect(registry.get('terminal-1')).toMatchObject({
+      profileLabel: 'Terminal',
+      commandLine: undefined,
+      status: 'ready'
+    });
+  });
+
+  it('removes restored managed terminal tabs whose left-list item was already closed', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: false
+    });
+    const orphanAgent = terminalApi.createTerminal({
+      name: 'Agent: Codex gpt-5.5 [session-1]',
+      location: 'editor'
+    });
+    const orphanTerminal = terminalApi.createTerminal({
+      name: 'Terminal [terminal-1]',
+      location: 'editor',
+      env: { MULTI_AGENT_SESSION_ID: 'terminal-1' }
+    });
+
+    await manager.handleTerminalOpened(orphanAgent);
+    await manager.handleTerminalOpened(orphanTerminal);
+
+    expect(orphanAgent.exitStatus).toEqual({ code: undefined, reason: 'Extension' });
+    expect(orphanTerminal.exitStatus).toEqual({ code: undefined, reason: 'Extension' });
+  });
+
+  it('kills a reconnecting direct agent tmux session when its left-list item is closed', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    await registry.upsert({
+      id: 'session-1',
+      profileId: 'codex',
+      profileLabel: 'Codex',
+      provider: 'codex',
+      model: 'gpt-5.5',
+      context: 'workspace',
+      workspaceFolderUri: 'file:///repo',
+      cwd: '/repo',
+      remoteName: undefined,
+      terminalName: 'Agent: Codex gpt-5.5 [session-1]',
+      commandLine: 'codex',
+      lastOutput: 'Reconnecting',
+      createdAt: '2026-06-04T00:00:00.000Z',
+      updatedAt: '2026-06-04T00:00:00.000Z',
+      status: 'reconnecting'
+    });
+    const killedSessions: string[] = [];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi: new FakeTerminalApi(),
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: true,
+      persistentSessionKiller: (sessionName) => {
+        killedSessions.push(sessionName);
+      }
+    });
+
+    await manager.removeSession('session-1');
+
+    expect(registry.get('session-1')).toBeUndefined();
+    expect(killedSessions).toEqual(['multi-agent-session-1']);
+  });
+
+  it('does not treat a newly created direct agent terminal as an orphan', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    let manager: TerminalManager;
+    const createTerminal = terminalApi.createTerminal.bind(terminalApi);
+    terminalApi.createTerminal = (options) => {
+      const terminal = createTerminal(options);
+      void manager.handleTerminalOpened(terminal);
+      return terminal;
+    };
+    manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'session-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.startSession(codex, { cwd: '/repo' });
+
+    expect(terminalApi.terminals[0].exitStatus).toBeUndefined();
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'running'
     });
   });
 
@@ -482,8 +960,6 @@ describe('terminal manager', () => {
       useTmuxPersistence: false
     });
     await manager.startSession(codex, { cwd: '/repo' });
-    const pty = terminalApi.terminals[0].creationOptions.pty;
-    pty?.open({ columns: 80, rows: 6 });
 
     await manager.recordTerminalOutput('session-1', [
       '\u001b[2J\u001b[H',
@@ -496,7 +972,6 @@ describe('terminal manager', () => {
       status: 'running'
     });
 
-    pty?.setDimensions?.({ columns: 100, rows: 8 });
     await manager.recordTerminalOutput('session-1', [
       '\u001b[3;1H\u001b[2K',
       '\u2022 STATUS_OBSERVATION_ASSISTANT',
@@ -504,7 +979,7 @@ describe('terminal manager', () => {
       '\u00b7 Ready \u00b7 Context 6% used \u00b7 14.8K used'
     ].join(''));
 
-    expect(ptyProcess.resizes).toEqual([{ columns: 100, rows: 8 }]);
+    expect(ptyProcess.resizes).toEqual([]);
     expect(registry.get('session-1')).toMatchObject({
       status: 'ready',
       lastOutput: '\u2022 STATUS_OBSERVATION_ASSISTANT'

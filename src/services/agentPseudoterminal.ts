@@ -165,7 +165,7 @@ export class AgentPseudoterminal implements PseudoterminalLike {
         this.options.persistentSessionName,
         '-c',
         this.options.cwd,
-        this.options.command.commandLine
+        hideTmuxStatusCommand(this.options.command.commandLine)
       ]
     };
   }
@@ -184,6 +184,10 @@ export class AgentPseudoterminal implements PseudoterminalLike {
     const killer = this.options.persistentSessionKiller ?? killTmuxSession;
     killer(this.options.persistentSessionName);
   }
+}
+
+function hideTmuxStatusCommand(commandLine: string): string {
+  return `tmux set-option -q status off >/dev/null 2>&1 || true; exec ${commandLine}`;
 }
 
 export function createNodePtyProcess(
@@ -222,7 +226,7 @@ export function hasTmuxSession(sessionName: string): boolean {
   return result.status === 0;
 }
 
-function killTmuxSession(sessionName: string): void {
+export function killTmuxSession(sessionName: string): void {
   const child = spawnChild('tmux', ['kill-session', '-t', sessionName], {
     detached: true,
     stdio: 'ignore'
