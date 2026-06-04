@@ -121,7 +121,7 @@ export class AgentOutputTracker {
     const normalizedVisibleRows = visibleRows.flatMap(normalizeScreenLine).filter(Boolean);
     const normalizedTrackedRows = trackedRows.flatMap(normalizeScreenLine).filter(Boolean);
     const visibleStatusText = normalizedVisibleRows.join('\n');
-    const meaningful = normalizedTrackedRows.filter(isMeaningfulAgentLine);
+    const meaningful = normalizedTrackedRows.filter((line) => isMeaningfulAgentLine(line, this.options.provider));
 
     if (meaningful.length > 0) {
       this.lastMeaningfulOutput = meaningful.at(-1) ?? this.lastMeaningfulOutput;
@@ -206,7 +206,7 @@ export function summarizeAgentOutput(output: string, maxLength = 140): string {
     .split(/\r?\n/)
     .flatMap((line) => line.split(CLEAR_LINE_MARKER))
     .map(normalizeAgentLine)
-    .filter(isMeaningfulAgentLine);
+    .filter((line) => isMeaningfulAgentLine(line));
   const summary = lines.at(-1) ?? '';
 
   if (summary.length <= maxLength) {
@@ -267,14 +267,14 @@ function repairKnownTuiFragments(line: string): string {
   return line.replace(/\bWork(?:\([A-Za-z0-9])?i?ng?(?:\([A-Za-z0-9])?\b/gi, 'Working');
 }
 
-function isMeaningfulAgentLine(line: string): boolean {
+function isMeaningfulAgentLine(line: string, provider?: string): boolean {
   if (!line) {
     return false;
   }
   if (isWaitingPrompt(line)) {
     return true;
   }
-  if (isTerminalChromeLine(line)) {
+  if (isTerminalChromeLine(line, provider)) {
     return false;
   }
   return true;
@@ -284,8 +284,11 @@ function isWaitingPrompt(line: string): boolean {
   return WAITING_PATTERN.test(line);
 }
 
-function isTerminalChromeLine(line: string): boolean {
+function isTerminalChromeLine(line: string, provider?: string): boolean {
   const lower = line.toLowerCase();
+  if (isClaudeProvider(provider) && isClaudePromptInputLine(line)) {
+    return true;
+  }
   if (SEPARATOR_PATTERN.test(line)) {
     return true;
   }
@@ -332,6 +335,20 @@ function isTerminalChromeLine(line: string): boolean {
     return true;
   }
   return false;
+}
+
+function isClaudeProvider(provider: string | undefined): boolean {
+  return provider?.toLowerCase() === 'claude';
+}
+
+function isClaudePromptInputLine(line: string): boolean {
+  const prompt = line
+    .trim()
+    .replace(/^[│┃|]\s*/, '')
+    .replace(/\s*[│┃|]$/, '')
+    .trim();
+
+  return /^>\s+\S/.test(prompt) || /^[❯›]\s+\S/.test(prompt);
 }
 
 function latestStatusCandidate(candidates: Array<{ status: StatusCandidate; index: number }>): StatusCandidate | undefined {

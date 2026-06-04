@@ -153,7 +153,7 @@ describe('agent pseudoterminal', () => {
     expect(spawns[0]?.args[1]).toContain('codex --allow-all');
   });
 
-  it('configures tmux status, mouse scrolling, and history before attach', () => {
+  it('configures tmux status, native mouse selection, and history before attach', () => {
     const process = new FakePtyProcess();
     const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
     const terminal = new AgentPseudoterminal({
@@ -178,7 +178,7 @@ describe('agent pseudoterminal', () => {
 
     const script = spawns[0]?.args[1] ?? '';
     expect(script).toContain('tmux set-option -t multi-agent-session-1 -q status off');
-    expect(script).toContain('tmux set-option -t multi-agent-session-1 -q mouse on');
+    expect(script).toContain('tmux set-option -t multi-agent-session-1 -q mouse off');
     expect(script).toContain('tmux set-option -t multi-agent-session-1 -q history-limit 100000');
     expect(script).toContain('exec tmux attach-session -t multi-agent-session-1');
     expect(script).toContain('codex --profile "Full Auto"');

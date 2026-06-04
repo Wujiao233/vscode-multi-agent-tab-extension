@@ -161,6 +161,32 @@ describe('status detector', () => {
     });
   });
 
+  it('keeps the last Claude agent output instead of boxed prompt input text', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 12
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● The reload fix is ready to verify.',
+      '\u001b[9;1H',
+      '╭────────────────────────────────────────────────────────────╮',
+      '\u001b[10;1H',
+      '│ > please fix the reload issue                              │',
+      '\u001b[11;1H',
+      '╰────────────────────────────────────────────────────────────╯',
+      '\u001b[12;1H',
+      '? for shortcuts · ← for agents'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: '● The reload fix is ready to verify.'
+    });
+  });
+
   it('keeps assistant progress and tool calls as the last output instead of footer chrome', async () => {
     expect(summarizeAgentOutput([
       'Thinking through the implementation path...',

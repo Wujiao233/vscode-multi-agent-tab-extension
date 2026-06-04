@@ -112,10 +112,11 @@ export class TerminalManager {
       MULTI_AGENT_PROVIDER: profile.provider,
       MULTI_AGENT_MODEL: profile.model
     };
-    const command = splitCommandLine(profile.commandLine);
+    const commandLine = normalizeDirectAgentCommandLine(profile.provider, profile.commandLine);
+    const command = splitCommandLine(commandLine);
     const pty = this.createAgentPty({
       sessionId: id,
-      commandLine: profile.commandLine,
+      commandLine,
       executable: command.executable,
       args: command.args,
       cwd: startOptions.cwd,
@@ -132,7 +133,7 @@ export class TerminalManager {
       cwd: startOptions.cwd,
       remoteName: this.options.remoteName,
       terminalName,
-      commandLine: profile.commandLine,
+      commandLine,
       lastOutput: `Starting ${profile.label}`,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -534,10 +535,11 @@ export class TerminalManager {
       MULTI_AGENT_PROVIDER: session.provider,
       MULTI_AGENT_MODEL: session.model
     };
-    const command = splitCommandLine(session.commandLine);
+    const commandLine = normalizeDirectAgentCommandLine(session.provider, session.commandLine);
+    const command = splitCommandLine(commandLine);
     const pty = this.createAgentPty({
       sessionId: session.id,
-      commandLine: session.commandLine,
+      commandLine,
       executable: command.executable,
       args: command.args,
       cwd: session.cwd,
@@ -747,6 +749,67 @@ function statusForAvailableTerminal(session: AgentSessionRecord): AgentSessionRe
 
 function statusForRecreatedTerminal(session: AgentSessionRecord): AgentSessionRecord['status'] {
   return isPlainTerminalSession(session) ? 'ready' : 'running';
+}
+
+function normalizeDirectAgentCommandLine(provider: string, commandLine: string): string {
+  let executable: string;
+  let args: string[];
+  try {
+    ({ executable, args } = splitCommandLine(commandLine));
+  } catch {
+    return commandLine;
+  }
+
+  if (!isCodexCommand(provider, executable) || args.includes('--no-alt-screen')) {
+    return commandLine;
+  }
+
+  return insertFlagAfterExecutable(commandLine, '--no-alt-screen');
+}
+
+function isCodexCommand(provider: string, executable: string): boolean {
+  const binary = executable.split(/[\\/]/).at(-1)?.toLowerCase() ?? executable.toLowerCase();
+  return provider.toLowerCase() === 'codex' || binary === 'codex';
+}
+
+function insertFlagAfterExecutable(commandLine: string, flag: string): string {
+  const trimmed = commandLine.trim();
+  const executableEnd = findExecutableTokenEnd(trimmed);
+  const executable = trimmed.slice(0, executableEnd);
+  const rest = trimmed.slice(executableEnd).trimStart();
+  return rest ? `${executable} ${flag} ${rest}` : `${executable} ${flag}`;
+}
+
+function findExecutableTokenEnd(commandLine: string): number {
+  let quote: '"' | "'" | undefined;
+  let escaping = false;
+
+  for (let index = 0; index < commandLine.length; index += 1) {
+    const char = commandLine[index];
+    if (escaping) {
+      escaping = false;
+      continue;
+    }
+    if (char === '\\') {
+      escaping = true;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) {
+        quote = undefined;
+      }
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      return index;
+    }
+  }
+
+  return commandLine.length;
 }
 
 function splitCommandLine(commandLine: string): { executable: string; args: string[] } {

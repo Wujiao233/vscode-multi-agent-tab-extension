@@ -167,9 +167,9 @@ describe('terminal manager', () => {
         expect.stringContaining('exec tmux attach-session -t multi-agent-session-1')
       ]
     });
-    expect(spawns[0]?.args[1]).toContain('tmux set-option -t multi-agent-session-1 -q mouse on');
+    expect(spawns[0]?.args[1]).toContain('tmux set-option -t multi-agent-session-1 -q mouse off');
     expect(spawns[0]?.args[1]).toContain('tmux set-option -t multi-agent-session-1 -q history-limit 100000');
-    expect(spawns[0]?.args[1]).toContain('codex');
+    expect(spawns[0]?.args[1]).toContain('codex --no-alt-screen');
   });
 
   it('starts custom profiles through the owned pseudoterminal command line', async () => {
@@ -199,12 +199,75 @@ describe('terminal manager', () => {
       context: 'full-auto'
     }, { cwd: '/repo' });
     terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
-    expect(spawns[0].args[1]).toContain('codex --allow-all --profile "Full Auto"');
-    expect(spawns[0].args[1]).toContain('tmux set-option -t multi-agent-session-1 -q mouse on');
+    expect(spawns[0].args[1]).toContain('codex --no-alt-screen --allow-all --profile "Full Auto"');
+    expect(spawns[0].args[1]).toContain('tmux set-option -t multi-agent-session-1 -q mouse off');
     expect(terminalApi.terminals[0].creationOptions.pty).toBeDefined();
     expect(terminalApi.terminals[0].creationOptions.shellPath).toBeUndefined();
     expect(terminalApi.terminals[0].creationOptions.shellArgs).toBeUndefined();
     expect(terminalApi.terminals[0].sentText).toEqual([]);
+  });
+
+  it('does not add duplicate Codex inline scrollback flags', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const ptyProcess = new FakePtyProcess();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:00.000Z',
+      idFactory: () => 'session-1',
+      useTmuxPersistence: true,
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return ptyProcess;
+      }
+    });
+
+    await manager.startSession({
+      ...codex,
+      commandLine: 'codex --no-alt-screen --model gpt-5.5'
+    }, { cwd: '/repo' });
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
+
+    const script = spawns[0].args[1];
+    expect(script.match(/--no-alt-screen/g)).toHaveLength(1);
+    expect(script).toContain('codex --no-alt-screen --model gpt-5.5');
+  });
+
+  it('does not add Codex inline scrollback flags to Claude sessions', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const ptyProcess = new FakePtyProcess();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:00.000Z',
+      idFactory: () => 'session-1',
+      useTmuxPersistence: true,
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return ptyProcess;
+      }
+    });
+
+    await manager.startSession({
+      ...codex,
+      id: 'claude',
+      label: 'Claude',
+      provider: 'claude',
+      commandLine: 'claude',
+      icon: 'claude'
+    }, { cwd: '/repo' });
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
+
+    expect(spawns[0].args[1]).toContain('claude');
+    expect(spawns[0].args[1]).not.toContain('--no-alt-screen');
   });
 
   it('relinks saved sessions to restored terminals after reload', async () => {
@@ -471,7 +534,7 @@ describe('terminal manager', () => {
       ]
     });
     expect(spawns[0]?.args[1]).toContain('tmux set-option -t multi-agent-session-1 -q status off');
-    expect(spawns[0]?.args[1]).toContain('tmux set-option -t multi-agent-session-1 -q mouse on');
+    expect(spawns[0]?.args[1]).toContain('tmux set-option -t multi-agent-session-1 -q mouse off');
     expect(registry.get('session-1')).toMatchObject({
       status: 'running'
     });

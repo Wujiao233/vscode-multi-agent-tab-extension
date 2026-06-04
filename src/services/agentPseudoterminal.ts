@@ -189,7 +189,7 @@ function createTmuxBootstrapCommand(sessionName: string, cwd: string, commandLin
   const target = shellQuote(sessionName);
   const configure = [
     `tmux set-option -t ${target} -q status off`,
-    `tmux set-option -t ${target} -q mouse on`,
+    `tmux set-option -t ${target} -q mouse off`,
     `tmux set-option -t ${target} -q history-limit 100000`
   ].join('; ');
 
