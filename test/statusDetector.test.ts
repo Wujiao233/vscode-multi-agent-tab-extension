@@ -1,0 +1,156 @@
+import { describe, expect, it } from 'vitest';
+
+import {
+  AgentOutputTracker,
+  inferAgentStatus,
+  summarizeAgentOutput
+} from '../src/services/statusDetector.js';
+
+describe('status detector', () => {
+  it('detects waiting for user response from agent output', () => {
+    expect(inferAgentStatus('Do you want to allow this command?')).toBe('waiting');
+    expect(inferAgentStatus('Press Enter to continue')).toBe('waiting');
+  });
+
+  it('detects ready and running states from common agent output', () => {
+    expect(inferAgentStatus('Ready. What would you like to do?')).toBe('ready');
+    expect(inferAgentStatus('Ready\nWorking')).toBe('running');
+    expect(inferAgentStatus('Working\nReady')).toBe('ready');
+    expect(inferAgentStatus('Running command: npm test')).toBe('running');
+  });
+
+  it('strips ANSI/control output and truncates to one summary line', () => {
+    expect(summarizeAgentOutput('\u001b[32mRunning command: npm test\u001b[0m\nsecond line', 20))
+      .toBe('second line');
+    expect(summarizeAgentOutput('x'.repeat(80), 12)).toBe('xxxxxxxxx...');
+  });
+
+  it('ignores terminal separators when selecting the last agent output', () => {
+    expect(summarizeAgentOutput('I updated the file\n────────────────────────\n')).toBe('I updated the file');
+    expect(summarizeAgentOutput('I updated the file\n------------------------\n')).toBe('I updated the file');
+  });
+
+  it('normalizes Codex TUI animation output into stable ready/running snapshots', async () => {
+    const tracker = new AgentOutputTracker();
+
+    await tracker.push('Ready');
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: ''
+    });
+
+    await tracker.push('\r\u001b[2KWork\u001b(Bing\u001b)0');
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'running',
+      lastOutput: ''
+    });
+
+    await tracker.push('\r\u001b[2KReady');
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: ''
+    });
+  });
+
+  it('recovers working text from already-sanitized charset fragments', async () => {
+    const tracker = new AgentOutputTracker();
+
+    await tracker.push('Work(Bng(0');
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'running',
+      lastOutput: ''
+    });
+  });
+
+  it('uses the visible Codex TUI screen to keep footer/status chrome out of last output', async () => {
+    const TrackerWithOptions = AgentOutputTracker as unknown as new (options: unknown) => AgentOutputTracker;
+    const tracker = new TrackerWithOptions({
+      provider: 'codex',
+      model: 'gpt-5.5',
+      columns: 80,
+      rows: 8
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '╭──────────────── Codex ────────────────╮',
+      '\u001b[2;1H',
+      '│ Starting MCP servers                  │',
+      '\u001b[8;1H\u001b[2K',
+      'Working (5s • esc to interrupt)'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'running'
+    });
+
+    await tracker.push([
+      '\u001b[4;1H\u001b[2K',
+      '• STATUS_OBSERVATION_ASSISTANT',
+      '\u001b[8;1H\u001b[2K',
+      '· Ready · Context 6% used · 14.8K used'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: '• STATUS_OBSERVATION_ASSISTANT'
+    });
+  });
+
+  it('does not use a footer-only ready screen as the last output', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'codex',
+      columns: 80,
+      rows: 4
+    });
+
+    await tracker.push('\u001b[4;1H\u001b[2K· Ready · Context 6% used · 14.8K used');
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: ''
+    });
+  });
+
+  it('keeps assistant progress and tool calls as the last output instead of footer chrome', async () => {
+    expect(summarizeAgentOutput([
+      'Thinking through the implementation path...',
+      '· Ready · Context 6% used · 14.8K used'
+    ].join('\n'))).toBe('Thinking through the implementation path...');
+    expect(summarizeAgentOutput([
+      'Running command: npm test',
+      'Working (5s • esc to interrupt)'
+    ].join('\n'))).toBe('Running command: npm test');
+    expect(summarizeAgentOutput([
+      'Bash(npm test)',
+      '· Ready · Context 6% used · 14.8K used'
+    ].join('\n'))).toBe('Bash(npm test)');
+  });
+
+  it('ignores tmux status lines when summarizing the current agent progress', () => {
+    expect(summarizeAgentOutput([
+      'Running command: npm test',
+      '[multi-agent-session-1] 0:codex* "repo" 2026-06-04 12:34'
+    ].join('\n'))).toBe('Running command: npm test');
+    expect(summarizeAgentOutput([
+      'Reading src/extension.ts',
+      '[multi-agent-session-1] 0:codex* "repo" Thu Jun 04 12:34'
+    ].join('\n'))).toBe('Reading src/extension.ts');
+  });
+
+  it('prefers the visible ready footer over a stale working terminal title', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'codex',
+      columns: 80,
+      rows: 4
+    });
+
+    await tracker.push('\u001b]0;Working (2s)\u0007\u001b[4;1H\u001b[2KWorking (2s • esc to interrupt)');
+    expect(tracker.snapshot().status).toBe('running');
+
+    await tracker.push('\u001b[4;1H\u001b[2K· Ready · Context 6% used · 14.8K used');
+
+    expect(tracker.snapshot().status).toBe('ready');
+  });
+});

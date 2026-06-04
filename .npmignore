@@ -1,0 +1,12 @@
+.git/**
+.omx/**
+.agents/**
+.codex/**
+node_modules/**
+src/**
+test/**
+scripts/**
+*.ts
+tsconfig.json
+vitest.config.ts
+package-lock.json

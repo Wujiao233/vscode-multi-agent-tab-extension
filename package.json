@@ -1,0 +1,211 @@
+{
+  "name": "vscode-multi-agent-tab-extension",
+  "displayName": "Multi Agent Sessions",
+  "description": "Launch and reconnect Codex, Claude, and other code-agent sessions from a VS Code activity-bar view.",
+  "version": "0.0.2",
+  "publisher": "local-dev",
+  "private": true,
+  "license": "UNLICENSED",
+  "engines": {
+    "vscode": "^1.95.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onView:multiAgentSessions.sessions",
+    "onCommand:multiAgentSessions.focus",
+    "onCommand:multiAgentSessions.newSession",
+    "onCommand:multiAgentSessions.openSession",
+    "onCommand:multiAgentSessions.stopSession",
+    "onCommand:multiAgentSessions.restartSession",
+    "onCommand:multiAgentSessions.removeSession",
+    "onCommand:multiAgentSessions.refresh"
+  ],
+  "main": "./dist/extension.js",
+  "extensionKind": [
+    "workspace"
+  ],
+  "contributes": {
+    "commands": [
+      {
+        "command": "multiAgentSessions.focus",
+        "title": "Agent Sessions: Focus"
+      },
+      {
+        "command": "multiAgentSessions.newSession",
+        "title": "Agent Sessions: New Session",
+        "icon": "$(plus)"
+      },
+      {
+        "command": "multiAgentSessions.openSession",
+        "title": "Agent Sessions: Open Session"
+      },
+      {
+        "command": "multiAgentSessions.stopSession",
+        "title": "Agent Sessions: Stop Session"
+      },
+      {
+        "command": "multiAgentSessions.restartSession",
+        "title": "Agent Sessions: Restart Session"
+      },
+      {
+        "command": "multiAgentSessions.removeSession",
+        "title": "Agent Sessions: Close Session",
+        "icon": "$(close)"
+      },
+      {
+        "command": "multiAgentSessions.refresh",
+        "title": "Agent Sessions: Refresh",
+        "icon": "$(refresh)"
+      }
+    ],
+    "configuration": {
+      "title": "Multi Agent Sessions",
+      "properties": {
+        "multiAgentSessions.profiles": {
+          "type": "array",
+          "default": [],
+          "description": "One-click code-agent profiles shown by Start Agent Session. Example: Codex(Auto) -> codex --allow-all.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "label",
+              "commandLine"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "label": {
+                "type": "string"
+              },
+              "provider": {
+                "type": "string"
+              },
+              "commandLine": {
+                "type": "string"
+              },
+              "model": {
+                "type": "string",
+                "default": "default"
+              },
+              "context": {
+                "type": "string",
+                "default": "workspace"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "default": {}
+              },
+              "icon": {
+                "type": "string",
+                "description": "Optional provider icon id. Built-ins use codex, claude, or agent."
+              }
+            }
+          }
+        },
+        "multiAgentSessions.agents": {
+          "type": "array",
+          "default": [],
+          "description": "Deprecated legacy agent definitions. Use multiAgentSessions.profiles instead."
+        },
+        "multiAgentSessions.defaultCwd": {
+          "type": "string",
+          "default": "${workspaceFolder}",
+          "description": "Default current working directory for new sessions."
+        },
+        "multiAgentSessions.openLocation": {
+          "type": "string",
+          "enum": [
+            "editor"
+          ],
+          "default": "editor",
+          "description": "Where agent terminals open. Version 1 opens terminal editor tabs."
+        },
+        "multiAgentSessions.autoReconnectOnReload": {
+          "type": "boolean",
+          "default": true,
+          "description": "Reconnect saved session metadata to VS Code persistent terminals after reload."
+        },
+        "multiAgentSessions.agentEnv": {
+          "type": "object",
+          "default": {},
+          "description": "Additional environment variables per agent id. Values are passed to terminals and are not persisted by this extension."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "multiAgentSessions",
+          "title": "Agent Sessions",
+          "icon": "resources/agent-sessions.svg"
+        }
+      ]
+    },
+    "views": {
+      "multiAgentSessions": [
+        {
+          "id": "multiAgentSessions.sessions",
+          "name": "Sessions",
+          "type": "webview"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "multiAgentSessions.sessions",
+        "contents": "No agent sessions in this workspace.\n[Start Agent Session](command:multiAgentSessions.newSession)"
+      }
+    ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "multiAgentSessions.newSession",
+          "when": "view == multiAgentSessions.sessions",
+          "group": "navigation@1"
+        },
+        {
+          "command": "multiAgentSessions.refresh",
+          "when": "view == multiAgentSessions.sessions",
+          "group": "navigation@2"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "multiAgentSessions.newSession",
+        "key": "ctrl+alt+a ctrl+alt+n",
+        "mac": "cmd+alt+a cmd+alt+n"
+      },
+      {
+        "command": "multiAgentSessions.focus",
+        "key": "ctrl+alt+a ctrl+alt+s",
+        "mac": "cmd+alt+a cmd+alt+s"
+      }
+    ]
+  },
+  "scripts": {
+    "bundle": "node scripts/esbuild.mjs",
+    "compile": "npm run typecheck && npm run bundle",
+    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.30",
+    "@types/vscode": "^1.95.0",
+    "@vscode/test-electron": "^2.5.2",
+    "esbuild": "^0.25.5",
+    "typescript": "^5.8.3",
+    "vitest": "^3.2.2"
+  },
+  "dependencies": {
+    "@xterm/headless": "^6.0.0",
+    "node-pty": "^1.1.0"
+  }
+}
