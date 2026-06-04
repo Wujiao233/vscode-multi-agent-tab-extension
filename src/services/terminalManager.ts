@@ -339,6 +339,11 @@ export class TerminalManager {
       return;
     }
 
+    if (this.shouldKeepPersistentAgentSession(session)) {
+      await this.detachPersistentAgentSession(session);
+      return;
+    }
+
     this.removingSessionIds.add(session.id);
     try {
       const pty = this.ptyBySessionId.get(session.id);
@@ -378,6 +383,10 @@ export class TerminalManager {
     }
     const session = this.findSessionForTerminal(terminal);
     if (!session || session.profileId === 'terminal') {
+      return;
+    }
+    if (this.shouldKeepPersistentAgentSession(session)) {
+      await this.detachPersistentAgentSession(session);
       return;
     }
     await this.removeSession(session.id);
@@ -602,6 +611,18 @@ export class TerminalManager {
       // A failed probe should not make reload cleanup destructive.
       return true;
     }
+  }
+
+  private shouldKeepPersistentAgentSession(session: AgentSessionRecord): boolean {
+    return !isPlainTerminalSession(session)
+      && Boolean(session.commandLine)
+      && this.shouldKeepPersistentSession(session.id);
+  }
+
+  private async detachPersistentAgentSession(session: AgentSessionRecord): Promise<void> {
+    this.ptyBySessionId.get(session.id)?.close();
+    this.clearRuntimeSessionState(session.id);
+    await this.markSessionReconnecting(session);
   }
 
   private canRecreateSavedTerminal(session: AgentSessionRecord): boolean {

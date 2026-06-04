@@ -313,7 +313,13 @@ function isTerminalChromeLine(line: string): boolean {
   if (/^\?\s*for\s*shortcuts\b/.test(lower)) {
     return true;
   }
+  if (lower === 'run /review on my current changes') {
+    return true;
+  }
   if (/^>\s*$/.test(line)) {
+    return true;
+  }
+  if (/^[>❯›]\s+\S/.test(line)) {
     return true;
   }
   if (/^\[multi-agent-[^\]]+\]\s+\d+:[^\s]+/.test(lower)) {

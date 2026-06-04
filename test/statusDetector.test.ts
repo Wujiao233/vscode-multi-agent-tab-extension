@@ -113,6 +113,54 @@ describe('status detector', () => {
     });
   });
 
+  it('keeps the last Codex agent output instead of the input placeholder', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'codex',
+      columns: 100,
+      rows: 10
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      'Updated the reconnect flow and added regression tests.',
+      '\u001b[10;1H\u001b[2K',
+      'Run /review on my current changes'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      lastOutput: 'Updated the reconnect flow and added regression tests.'
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '\u001b[10;1H\u001b[2K',
+      'Run /review on my current changes'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      lastOutput: 'Updated the reconnect flow and added regression tests.'
+    });
+  });
+
+  it('keeps the last Claude agent output instead of prompt input text', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 10
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      'The implementation is ready to test.',
+      '\u001b[10;1H\u001b[2K',
+      '> explain the reload bug'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      lastOutput: 'The implementation is ready to test.'
+    });
+  });
+
   it('keeps assistant progress and tool calls as the last output instead of footer chrome', async () => {
     expect(summarizeAgentOutput([
       'Thinking through the implementation path...',

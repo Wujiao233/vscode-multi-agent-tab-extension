@@ -157,15 +157,14 @@ export class AgentPseudoterminal implements PseudoterminalLike {
     }
 
     return {
-      executable: 'tmux',
+      executable: 'sh',
       args: [
-        'new-session',
-        '-A',
-        '-s',
-        this.options.persistentSessionName,
-        '-c',
-        this.options.cwd,
-        hideTmuxStatusCommand(this.options.command.commandLine)
+        '-lc',
+        createTmuxBootstrapCommand(
+          this.options.persistentSessionName,
+          this.options.cwd,
+          this.options.command.commandLine
+        )
       ]
     };
   }
@@ -186,8 +185,30 @@ export class AgentPseudoterminal implements PseudoterminalLike {
   }
 }
 
-function hideTmuxStatusCommand(commandLine: string): string {
-  return `tmux set-option -q status off >/dev/null 2>&1 || true; exec ${commandLine}`;
+function createTmuxBootstrapCommand(sessionName: string, cwd: string, commandLine: string): string {
+  const target = shellQuote(sessionName);
+  const configure = [
+    `tmux set-option -t ${target} -q status off`,
+    `tmux set-option -t ${target} -q mouse on`,
+    `tmux set-option -t ${target} -q history-limit 100000`
+  ].join('; ');
+
+  return [
+    `if tmux has-session -t ${target} 2>/dev/null; then`,
+    `${configure};`,
+    'else',
+    `tmux new-session -d -s ${target} -c ${shellQuote(cwd)} ${shellQuote(commandLine)};`,
+    `${configure};`,
+    'fi;',
+    `exec tmux attach-session -t ${target}`
+  ].join(' ');
+}
+
+function shellQuote(value: string): string {
+  if (/^[A-Za-z0-9_@%+=:,./-]+$/.test(value)) {
+    return value;
+  }
+  return `'${value.replaceAll("'", "'\"'\"'")}'`;
 }
 
 export function createNodePtyProcess(

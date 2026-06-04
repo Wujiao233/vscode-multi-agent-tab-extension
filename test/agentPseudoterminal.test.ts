@@ -138,15 +138,10 @@ describe('agent pseudoterminal', () => {
     terminal.open(undefined);
 
     expect(spawns[0]).toMatchObject({
-      executable: 'tmux',
+      executable: 'sh',
       args: [
-        'new-session',
-        '-A',
-        '-s',
-        'multi-agent-session-1',
-        '-c',
-        '/repo',
-        'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex --allow-all'
+        '-lc',
+        expect.stringContaining('exec tmux attach-session -t multi-agent-session-1')
       ],
       options: {
         cwd: '/repo',
@@ -154,9 +149,11 @@ describe('agent pseudoterminal', () => {
         rows: 24
       }
     });
+    expect(spawns[0]?.args[1]).toContain('tmux new-session -d -s multi-agent-session-1');
+    expect(spawns[0]?.args[1]).toContain('codex --allow-all');
   });
 
-  it('hides tmux status before launching custom agent commands', () => {
+  it('configures tmux status, mouse scrolling, and history before attach', () => {
     const process = new FakePtyProcess();
     const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
     const terminal = new AgentPseudoterminal({
@@ -179,9 +176,12 @@ describe('agent pseudoterminal', () => {
 
     terminal.open(undefined);
 
-    expect(spawns[0]?.args.at(-1)).toBe(
-      'tmux set-option -q status off >/dev/null 2>&1 || true; exec codex --profile "Full Auto"'
-    );
+    const script = spawns[0]?.args[1] ?? '';
+    expect(script).toContain('tmux set-option -t multi-agent-session-1 -q status off');
+    expect(script).toContain('tmux set-option -t multi-agent-session-1 -q mouse on');
+    expect(script).toContain('tmux set-option -t multi-agent-session-1 -q history-limit 100000');
+    expect(script).toContain('exec tmux attach-session -t multi-agent-session-1');
+    expect(script).toContain('codex --profile "Full Auto"');
   });
 
   it('detaches persistent tmux sessions on terminal disposal and kills them only for explicit session close', () => {
