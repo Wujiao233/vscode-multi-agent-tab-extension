@@ -2,7 +2,7 @@
   "name": "vscode-multi-agent-tab-extension",
   "displayName": "Multi Agent Sessions",
   "description": "Launch and reconnect Codex, Claude, and other code-agent sessions from a VS Code activity-bar view.",
-  "version": "0.0.13",
+  "version": "0.0.15",
   "publisher": "local-dev",
   "private": true,
   "license": "UNLICENSED",
@@ -13,6 +13,7 @@
     "Other"
   ],
   "activationEvents": [
+    "onStartupFinished",
     "onView:multiAgentSessions.sessions",
     "onCommand:multiAgentSessions.focus",
     "onCommand:multiAgentSessions.newSession",
@@ -131,6 +132,11 @@
           "type": "boolean",
           "default": true,
           "description": "Reconnect saved session metadata to VS Code persistent terminals after reload."
+        },
+        "multiAgentSessions.autoDetectTerminalAgents": {
+          "type": "boolean",
+          "default": true,
+          "description": "Detect codex or claude processes running in ordinary terminals when shell integration events are unavailable."
         },
         "multiAgentSessions.agentEnv": {
           "type": "object",

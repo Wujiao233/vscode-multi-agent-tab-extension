@@ -280,6 +280,48 @@ describe('status detector', () => {
     });
   });
 
+  it('lets a returned Claude prompt override stale waiting text elsewhere on screen', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 10
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      'Do you want to allow this command?',
+      '\u001b[3;1H',
+      '● The command has completed.',
+      '\u001b[10;1H\u001b[2K',
+      '> '
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: '● The command has completed.'
+    });
+  });
+
+  it('keeps a current permission prompt in waiting state', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 8
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● I need permission to continue.',
+      '\u001b[8;1H',
+      'Do you want to allow this command?'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'waiting',
+      lastOutput: 'Do you want to allow this command?'
+    });
+  });
+
   it('detects the real Claude ready footer after a Hi response instead of stale interrupt chrome', async () => {
     const tracker = new AgentOutputTracker({
       provider: 'claude',

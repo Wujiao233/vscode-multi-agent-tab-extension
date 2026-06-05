@@ -36,7 +36,7 @@ const WAITING_EXTRACT_PATTERN = /(do you trust|repair codex local data|do you wa
 const RUNNING_PATTERN = /\b(starting|working|thinking|running|executing|editing|applying|processing|searching|reading|writing|calling|analyzing|esc to interrupt)\b/i;
 const READY_PATTERN = /(?:^|[\s·•])ready\b|\?\s*for\s*shortcuts\b|\b(what would you like|how can i help|awaiting|enter a prompt|type your request|idle)\b/i;
 
-type StatusCandidate = Extract<SessionStatus, 'ready' | 'running'>;
+type StatusCandidate = Extract<SessionStatus, 'ready' | 'running' | 'waiting'>;
 
 export class AgentOutputTracker {
   private terminal: Terminal;
@@ -167,15 +167,10 @@ export class AgentOutputTracker {
 
 export function inferAgentStatus(output: string): Extract<SessionStatus, 'ready' | 'running' | 'waiting'> {
   const text = sanitizeTerminalOutput(output).toLowerCase();
-  if (WAITING_PATTERN.test(text)) {
-    return 'waiting';
-  }
-
-  const runningIndex = findLastMatchIndex(text, RUNNING_PATTERN);
-  const readyIndex = findLastMatchIndex(text, READY_PATTERN);
   const latest = latestStatusCandidate([
-    { status: 'running', index: runningIndex },
-    { status: 'ready', index: readyIndex }
+    { status: 'waiting', index: findLastMatchIndex(text, WAITING_PATTERN) },
+    { status: 'running', index: findLastMatchIndex(text, RUNNING_PATTERN) },
+    { status: 'ready', index: findLastMatchIndex(text, READY_PATTERN) }
   ]);
 
   return latest ?? 'running';
@@ -189,22 +184,22 @@ function inferVisibleAgentStatus(
 ): Extract<SessionStatus, 'ready' | 'running' | 'waiting'> {
   const visibleText = sanitizeTerminalOutput(visibleOutput).toLowerCase();
   const titleText = sanitizeTerminalOutput(terminalTitle).toLowerCase();
-  if (WAITING_PATTERN.test(visibleText) || WAITING_PATTERN.test(titleText)) {
-    return 'waiting';
-  }
-  if (isClaudeProvider(provider) && visibleRows.some(isClaudeEditablePromptLine)) {
-    return 'ready';
-  }
+  const claudePromptIndex = isClaudeProvider(provider)
+    ? findLastRowStartIndex(visibleRows, isClaudeEditablePromptLine)
+    : -1;
 
   const visibleCandidate = latestStatusCandidate([
+    { status: 'waiting', index: findLastMatchIndex(visibleText, WAITING_PATTERN) },
     { status: 'running', index: findLastMatchIndex(visibleText, RUNNING_PATTERN) },
-    { status: 'ready', index: findLastMatchIndex(visibleText, READY_PATTERN) }
+    { status: 'ready', index: findLastMatchIndex(visibleText, READY_PATTERN) },
+    { status: 'ready', index: claudePromptIndex }
   ]);
   if (visibleCandidate) {
     return visibleCandidate;
   }
 
   const titleCandidate = latestStatusCandidate([
+    { status: 'waiting', index: findLastMatchIndex(titleText, WAITING_PATTERN) },
     { status: 'running', index: findLastMatchIndex(titleText, RUNNING_PATTERN) },
     { status: 'ready', index: findLastMatchIndex(titleText, READY_PATTERN) }
   ]);
@@ -430,4 +425,16 @@ function findLastMatchIndex(text: string, pattern: RegExp): number {
     }
   }
   return lastIndex;
+}
+
+function findLastRowStartIndex(rows: string[], predicate: (row: string) => boolean): number {
+  let offset = 0;
+  let matchIndex = -1;
+  for (const row of rows) {
+    if (predicate(row)) {
+      matchIndex = offset;
+    }
+    offset += row.length + 1;
+  }
+  return matchIndex;
 }

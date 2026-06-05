@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import type { AgentProfileDefinition } from './services/agentDefinitions.js';
 import { loadAgentProfiles } from './services/agentDefinitions.js';
 import { createWorkspaceKey, SessionRegistry } from './services/sessionRegistry.js';
-import { TerminalManager, type ManagedTerminal, type ShellExecutionLike, type ShellIntegrationLike, type TerminalApi, type TerminalOptions } from './services/terminalManager.js';
+import { TerminalManager, type ManagedTerminal, type ShellExecutionEventLike, type ShellExecutionLike, type ShellIntegrationLike, type TerminalApi, type TerminalOptions } from './services/terminalManager.js';
 import { SessionWebviewProvider } from './views/sessionWebviewProvider.js';
 
 type CommandArgument = string | { id?: string } | undefined;
@@ -20,6 +20,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     workspaceFolderUri: getPrimaryWorkspaceUri(),
     remoteName: vscode.env.remoteName,
     terminalLocation: vscode.TerminalLocation.Editor,
+    autoDetectTerminalAgents: getBooleanSetting('autoDetectTerminalAgents', true),
     onDidUpdateSession: () => viewProvider.refresh()
   });
   viewProvider = new SessionWebviewProvider({
@@ -45,6 +46,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   });
 
   context.subscriptions.push(
+    terminalManager.startProcessMonitoring(),
     vscode.window.registerWebviewViewProvider('multiAgentSessions.sessions', viewProvider, {
       webviewOptions: {
         retainContextWhenHidden: true
@@ -56,6 +58,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.window.onDidOpenTerminal((terminal) => {
       void terminalManager.handleTerminalOpened(terminal as ManagedTerminal)
+        .then(() => terminalManager.scanTerminalProcesses())
         .then(() => viewProvider.refresh());
     }),
     vscode.window.onDidChangeTerminalState((terminal) => {
@@ -65,20 +68,27 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     vscode.window.onDidStartTerminalShellExecution((event) => {
       void terminalManager.handleTerminalShellExecution(
         event.terminal as ManagedTerminal,
-        event.execution as ShellExecutionLike
+        event.execution as ShellExecutionLike,
+        { shellIntegration: event.shellIntegration as ShellIntegrationLike } satisfies ShellExecutionEventLike
       );
     }),
     vscode.window.onDidEndTerminalShellExecution((event) => {
       void terminalManager.handleTerminalShellExecutionEnd(
         event.terminal as ManagedTerminal,
-        event.execution as ShellExecutionLike
+        event.execution as ShellExecutionLike,
+        {
+          shellIntegration: event.shellIntegration as ShellIntegrationLike,
+          exitCode: event.exitCode
+        } satisfies ShellExecutionEventLike
       );
     }),
     vscode.window.onDidChangeTerminalShellIntegration((event) => {
       void terminalManager.handleTerminalShellIntegrationChanged(
         event.terminal as ManagedTerminal,
         event.shellIntegration as ShellIntegrationLike
-      ).then(() => viewProvider.refresh());
+      )
+        .then(() => terminalManager.scanTerminalProcesses())
+        .then(() => viewProvider.refresh());
     }),
     vscode.commands.registerCommand('multiAgentSessions.focus', async () => {
       await vscode.commands.executeCommand('multiAgentSessions.sessions.focus');
@@ -127,12 +137,14 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     vscode.commands.registerCommand('multiAgentSessions.refresh', async () => {
       await terminalManager.reconcileOnActivate();
+      await terminalManager.scanTerminalProcesses();
       viewProvider.refresh();
     })
   );
 
   if (getBooleanSetting('autoReconnectOnReload', true)) {
     await terminalManager.reconcileOnActivate();
+    await terminalManager.scanTerminalProcesses();
   }
 }
 

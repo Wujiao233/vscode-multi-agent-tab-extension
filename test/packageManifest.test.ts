@@ -43,4 +43,14 @@ describe('package manifest', () => {
       ])
     });
   });
+
+  it('activates after startup and enables terminal agent process detection by default', () => {
+    expect(packageJson.activationEvents).toContain('onStartupFinished');
+    expect(packageJson.contributes.configuration.properties).toMatchObject({
+      'multiAgentSessions.autoDetectTerminalAgents': {
+        type: 'boolean',
+        default: true
+      }
+    });
+  });
 });
