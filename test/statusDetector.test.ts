@@ -187,6 +187,30 @@ describe('status detector', () => {
     });
   });
 
+  it('keeps the last Claude agent output instead of a boxed empty prompt placeholder', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 12
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● I found the issue in the terminal session mapping.',
+      '\u001b[9;1H',
+      '╭────────────────────────────────────────────────────────────╮',
+      '\u001b[10;1H',
+      '│ >                                                        │',
+      '\u001b[11;1H',
+      '╰────────────────────────────────────────────────────────────╯'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: '● I found the issue in the terminal session mapping.'
+    });
+  });
+
   it('keeps assistant progress and tool calls as the last output instead of footer chrome', async () => {
     expect(summarizeAgentOutput([
       'Thinking through the implementation path...',

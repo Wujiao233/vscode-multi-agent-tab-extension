@@ -30,14 +30,18 @@ class MemoryState {
 class FakeTerminal implements ManagedTerminal {
   public readonly name: string;
   public readonly creationOptions: TerminalOptions;
+  public processId: Promise<number | undefined> | undefined;
   public exitStatus: { code: number | undefined; reason?: string } | undefined;
   public shown = false;
   public readonly showCalls: Array<{ preserveFocus?: boolean }> = [];
   public sentText: Array<{ text: string; shouldExecute?: boolean }> = [];
 
-  constructor(options: TerminalOptions) {
+  constructor(options: TerminalOptions, processId?: number) {
     this.name = options.name;
     this.creationOptions = options;
+    if (processId !== undefined) {
+      this.processId = Promise.resolve(processId);
+    }
   }
 
   show(preserveFocus?: boolean): void {
@@ -742,6 +746,82 @@ describe('terminal manager', () => {
     });
   });
 
+  it('updates the original plain terminal when an agent execution event arrives with a different terminal object', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const ids = ['terminal-1', 'adopted-1'];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => ids.shift() ?? 'unexpected',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    terminalApi.terminals[0].processId = Promise.resolve(4242);
+    const eventTerminal = new FakeTerminal({ name: 'codex' }, 4242);
+
+    await manager.handleTerminalShellExecution(eventTerminal, {
+      commandLine: { value: 'codex --model gpt-5.5', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo/packages/app' },
+      read: async function* () {
+        yield 'Running command: npm test\n';
+      }
+    });
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'codex',
+      profileLabel: 'Codex',
+      model: 'gpt-5.5',
+      cwd: '/repo/packages/app',
+      commandLine: 'codex --model gpt-5.5',
+      status: 'running',
+      lastOutput: 'Running command: npm test'
+    });
+    expect(registry.get('adopted-1')).toBeUndefined();
+  });
+
+  it('updates the original plain terminal when a Claude execution event arrives with a different terminal object', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const ids = ['terminal-1', 'adopted-1'];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => ids.shift() ?? 'unexpected',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    terminalApi.terminals[0].processId = Promise.resolve(5151);
+    const eventTerminal = new FakeTerminal({ name: 'Claude' }, 5151);
+
+    await manager.handleTerminalShellExecution(eventTerminal, {
+      commandLine: { value: 'claude --model sonnet', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo/agents' },
+      read: async function* () {
+        yield 'Reading files\n';
+      }
+    });
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'claude',
+      profileLabel: 'Claude',
+      model: 'sonnet',
+      cwd: '/repo/agents',
+      commandLine: 'claude --model sonnet',
+      status: 'running',
+      lastOutput: 'Reading files'
+    });
+    expect(registry.get('adopted-1')).toBeUndefined();
+  });
+
   it('updates a terminal session cwd from shell integration changes', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
@@ -763,6 +843,34 @@ describe('terminal manager', () => {
     expect(registry.get('terminal-1')).toMatchObject({
       profileLabel: 'Terminal',
       cwd: '/repo/packages/app',
+      status: 'ready'
+    });
+  });
+
+  it('updates cwd from shell integration when the event terminal is a different object with the same process id', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    terminalApi.terminals[0].processId = Promise.resolve(6262);
+    const eventTerminal = new FakeTerminal({ name: 'bash' }, 6262);
+
+    await manager.handleTerminalShellIntegrationChanged(eventTerminal, {
+      cwd: { fsPath: '/repo/packages/cli' }
+    });
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      profileLabel: 'Terminal',
+      cwd: '/repo/packages/cli',
       status: 'ready'
     });
   });
@@ -1114,6 +1222,50 @@ describe('terminal manager', () => {
     expect(registry.get('session-1')).toMatchObject({
       status: 'waiting',
       lastOutput: 'Do you want to allow this command?'
+    });
+  });
+
+  it('does not keep a persisted Claude prompt placeholder as the session last output', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    await registry.upsert({
+      id: 'session-1',
+      profileId: 'claude',
+      profileLabel: 'Claude',
+      provider: 'claude',
+      model: 'sonnet',
+      context: 'workspace',
+      workspaceFolderUri: 'file:///repo',
+      cwd: '/repo',
+      remoteName: undefined,
+      terminalName: 'Agent: Claude sonnet [session-1]',
+      commandLine: 'claude --model sonnet',
+      lastOutput: '>',
+      createdAt: '2026-06-04T00:00:00.000Z',
+      updatedAt: '2026-06-04T00:00:00.000Z',
+      status: 'ready'
+    });
+    const manager = new TerminalManager({
+      registry,
+      terminalApi: new FakeTerminalApi(),
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'unused',
+      useTmuxPersistence: false
+    });
+
+    await manager.recordTerminalOutput('session-1', [
+      '\u001b[2J\u001b[H',
+      '╭────────────────────────────────────────────────────────────╮',
+      '\u001b[2;1H',
+      '│ >                                                        │',
+      '\u001b[3;1H',
+      '╰────────────────────────────────────────────────────────────╯'
+    ].join(''));
+
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'ready',
+      lastOutput: ''
     });
   });
 

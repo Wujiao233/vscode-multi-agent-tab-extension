@@ -1,4 +1,5 @@
 import type { AgentSessionRecord } from '../domain/session.js';
+import { normalizeStoredAgentOutput } from '../services/statusDetector.js';
 
 export interface SessionWebviewItemModel {
   id: string;
@@ -24,6 +25,7 @@ export interface RenderSessionsHtmlOptions {
 }
 
 export function toSessionWebviewItemModel(session: AgentSessionRecord): SessionWebviewItemModel {
+  const lastOutput = normalizeStoredAgentOutput(session.lastOutput, session.provider);
   return {
     id: session.id,
     provider: session.provider,
@@ -33,7 +35,7 @@ export function toSessionWebviewItemModel(session: AgentSessionRecord): SessionW
     profileLabel: session.profileLabel,
     title: `${session.status} · ${session.profileLabel}`,
     meta: session.cwd,
-    output: truncate(session.lastOutput ?? '', 140),
+    output: truncate(lastOutput, 140),
     tooltip: [
       session.profileLabel,
       `Provider: ${session.provider}`,
@@ -42,7 +44,7 @@ export function toSessionWebviewItemModel(session: AgentSessionRecord): SessionW
       `Context: ${session.context}`,
       `CWD: ${session.cwd}`,
       `Remote: ${session.remoteName ?? 'local'}`,
-      `Last output: ${session.lastOutput ?? ''}`,
+      `Last output: ${lastOutput}`,
       `Created: ${session.createdAt}`
     ].join('\n')
   };

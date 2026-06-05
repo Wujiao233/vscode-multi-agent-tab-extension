@@ -226,6 +226,11 @@ export function summarizeAgentOutput(output: string, maxLength = 140): string {
   return `${summary.slice(0, Math.max(0, maxLength - 3))}...`;
 }
 
+export function normalizeStoredAgentOutput(output: string | undefined, provider?: string): string {
+  const normalized = normalizeAgentLine(output ?? '');
+  return isStoredOutputChromeLine(normalized, provider) ? '' : normalized;
+}
+
 export function sanitizeTerminalOutput(output: string): string {
   return normalizeControlOutput(output)
     .replaceAll(CLEAR_LINE_MARKER, '')
@@ -294,9 +299,32 @@ function isWaitingPrompt(line: string): boolean {
   return WAITING_PATTERN.test(line);
 }
 
+function isStoredOutputChromeLine(line: string, provider?: string): boolean {
+  if (!line) {
+    return true;
+  }
+  const lower = line.toLowerCase();
+  if (isClaudeProvider(provider) && isClaudePromptChromeLine(line)) {
+    return true;
+  }
+  if (/^>\s*$/.test(line)) {
+    return true;
+  }
+  if (/^(?:press\s+)?esc to interrupt\b/.test(lower)) {
+    return true;
+  }
+  if (lower === 'run /review on my current changes') {
+    return true;
+  }
+  if (/^\[multi-agent-[^\]]+\]\s+\d+:[^\s]+/.test(lower)) {
+    return true;
+  }
+  return false;
+}
+
 function isTerminalChromeLine(line: string, provider?: string): boolean {
   const lower = line.toLowerCase();
-  if (isClaudeProvider(provider) && isClaudePromptInputLine(line)) {
+  if (isClaudeProvider(provider) && isClaudePromptChromeLine(line)) {
     return true;
   }
   if (/^(?:press\s+)?esc to interrupt\b/.test(lower)) {
@@ -357,6 +385,11 @@ function isClaudeProvider(provider: string | undefined): boolean {
 function isClaudePromptInputLine(line: string): boolean {
   const prompt = normalizeClaudePromptLine(line);
   return /^>\s+\S/.test(prompt) || /^[❯›]\s+\S/.test(prompt);
+}
+
+function isClaudePromptChromeLine(line: string): boolean {
+  const prompt = normalizeClaudePromptLine(line);
+  return /^>\s*(?:\S.*)?$/.test(prompt) || /^[❯›]\s*(?:\S.*)?$/.test(prompt);
 }
 
 function isClaudeEditablePromptLine(line: string): boolean {
