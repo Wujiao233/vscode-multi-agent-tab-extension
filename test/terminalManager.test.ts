@@ -32,6 +32,7 @@ class FakeTerminal implements ManagedTerminal {
   public readonly creationOptions: TerminalOptions;
   public exitStatus: { code: number | undefined; reason?: string } | undefined;
   public shown = false;
+  public readonly showCalls: Array<{ preserveFocus?: boolean }> = [];
   public sentText: Array<{ text: string; shouldExecute?: boolean }> = [];
 
   constructor(options: TerminalOptions) {
@@ -39,8 +40,9 @@ class FakeTerminal implements ManagedTerminal {
     this.creationOptions = options;
   }
 
-  show(): void {
+  show(preserveFocus?: boolean): void {
     this.shown = true;
+    this.showCalls.push({ preserveFocus });
   }
 
   sendText(text: string, shouldExecute?: boolean): void {
@@ -150,6 +152,7 @@ describe('terminal manager', () => {
       MULTI_AGENT_MODEL: 'gpt-5.5'
     });
     expect(terminalApi.terminals[0].shown).toBe(true);
+    expect(terminalApi.terminals[0].showCalls).toEqual([{ preserveFocus: false }]);
     expect(terminalApi.terminals[0].sentText).toEqual([]);
     expect(registry.get('session-1')).toMatchObject({
       id: 'session-1',
@@ -699,6 +702,68 @@ describe('terminal manager', () => {
       commandLine: 'codex --model gpt-5.5',
       status: 'running',
       lastOutput: 'Running command: npm test'
+    });
+  });
+
+  it('adopts an unmanaged terminal when a Codex or Claude command starts there', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const externalTerminal = new FakeTerminal({
+      name: 'bash',
+      cwd: '/repo'
+    });
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'adopted-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.handleTerminalShellExecution(externalTerminal, {
+      commandLine: { value: 'claude --model sonnet', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo/tools' },
+      read: async function* () {
+        yield 'Reading files\n';
+      }
+    });
+
+    expect(registry.get('adopted-1')).toMatchObject({
+      provider: 'claude',
+      profileLabel: 'Claude',
+      model: 'sonnet',
+      context: 'manual',
+      cwd: '/repo/tools',
+      commandLine: 'claude --model sonnet',
+      status: 'running',
+      lastOutput: 'Reading files'
+    });
+  });
+
+  it('updates a terminal session cwd from shell integration changes', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    await manager.handleTerminalShellIntegrationChanged(terminalApi.terminals[0], {
+      cwd: { fsPath: '/repo/packages/app' }
+    });
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      profileLabel: 'Terminal',
+      cwd: '/repo/packages/app',
+      status: 'ready'
     });
   });
 

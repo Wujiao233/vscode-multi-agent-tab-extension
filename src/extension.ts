@@ -3,7 +3,7 @@ import * as vscode from 'vscode';
 import type { AgentProfileDefinition } from './services/agentDefinitions.js';
 import { loadAgentProfiles } from './services/agentDefinitions.js';
 import { createWorkspaceKey, SessionRegistry } from './services/sessionRegistry.js';
-import { TerminalManager, type ManagedTerminal, type ShellExecutionLike, type TerminalApi, type TerminalOptions } from './services/terminalManager.js';
+import { TerminalManager, type ManagedTerminal, type ShellExecutionLike, type ShellIntegrationLike, type TerminalApi, type TerminalOptions } from './services/terminalManager.js';
 import { SessionWebviewProvider } from './views/sessionWebviewProvider.js';
 
 type CommandArgument = string | { id?: string } | undefined;
@@ -31,6 +31,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       if (!opened) {
         void vscode.window.showWarningMessage('Agent session terminal is not available.');
       }
+      return opened;
     },
     onRemoveSession: async (sessionId) => {
       await terminalManager.removeSession(sessionId);
@@ -73,6 +74,12 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         event.execution as ShellExecutionLike
       );
     }),
+    vscode.window.onDidChangeTerminalShellIntegration((event) => {
+      void terminalManager.handleTerminalShellIntegrationChanged(
+        event.terminal as ManagedTerminal,
+        event.shellIntegration as ShellIntegrationLike
+      ).then(() => viewProvider.refresh());
+    }),
     vscode.commands.registerCommand('multiAgentSessions.focus', async () => {
       await vscode.commands.executeCommand('multiAgentSessions.sessions.focus');
     }),
@@ -84,9 +91,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
     }),
     vscode.commands.registerCommand('multiAgentSessions.openSession', async (arg?: CommandArgument) => {
-      const opened = await terminalManager.openSession(extractSessionId(arg));
+      const id = extractSessionId(arg);
+      const opened = await terminalManager.openSession(id);
       if (!opened) {
         void vscode.window.showWarningMessage('Agent session terminal is not available.');
+      }
+      if (opened) {
+        viewProvider.selectSession(id);
       }
       viewProvider.refresh();
     }),

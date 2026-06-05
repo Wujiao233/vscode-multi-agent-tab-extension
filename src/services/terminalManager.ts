@@ -31,10 +31,18 @@ export interface TerminalOptions {
 export interface ManagedTerminal {
   readonly name: string;
   readonly creationOptions?: Readonly<TerminalOptions | { name: string; env?: Record<string, string> }>;
+  readonly shellIntegration?: ShellIntegrationLike;
   readonly exitStatus?: { code: number | undefined; reason?: unknown };
   show(preserveFocus?: boolean): void;
   sendText?(text: string, shouldExecute?: boolean): void;
   dispose?(): void;
+}
+
+export interface ShellIntegrationLike {
+  readonly cwd?: {
+    readonly fsPath?: string;
+    toString?(): string;
+  };
 }
 
 export interface TerminalApi {
@@ -76,9 +84,11 @@ export interface ShellExecutionLike {
 
 export class TerminalManager {
   private readonly terminalBySessionId = new Map<string, ManagedTerminal>();
+  private readonly sessionIdByTerminal = new WeakMap<ManagedTerminal, string>();
   private readonly ptyBySessionId = new Map<string, AgentPseudoterminal>();
   private readonly outputTrackerBySessionId = new Map<string, AgentOutputTracker>();
   private readonly outputUpdateBySessionId = new Map<string, Promise<void>>();
+  private readonly openSessionBySessionId = new Map<string, Promise<boolean>>();
   private readonly now: () => string;
   private readonly idFactory: () => string;
   private readonly terminalLocation: unknown;
@@ -155,8 +165,9 @@ export class TerminalManager {
     }
 
     this.terminalBySessionId.set(id, terminal);
+    this.sessionIdByTerminal.set(terminal, id);
     this.ptyBySessionId.set(id, pty);
-    terminal.show();
+    terminal.show(false);
 
     return session;
   }
@@ -203,7 +214,8 @@ export class TerminalManager {
     }
 
     this.terminalBySessionId.set(id, terminal);
-    terminal.show();
+    this.sessionIdByTerminal.set(terminal, id);
+    terminal.show(false);
     return session;
   }
 
@@ -220,6 +232,7 @@ export class TerminalManager {
       }
 
       this.terminalBySessionId.set(session.id, terminal);
+      this.sessionIdByTerminal.set(terminal, session.id);
       await this.options.registry.upsert({
         ...session,
         status: statusForAvailableTerminal(session),
@@ -229,6 +242,19 @@ export class TerminalManager {
   }
 
   async openSession(sessionId: string): Promise<boolean> {
+    const existing = this.openSessionBySessionId.get(sessionId);
+    if (existing) {
+      return existing;
+    }
+
+    const pending = this.openSessionNow(sessionId).finally(() => {
+      this.openSessionBySessionId.delete(sessionId);
+    });
+    this.openSessionBySessionId.set(sessionId, pending);
+    return pending;
+  }
+
+  private async openSessionNow(sessionId: string): Promise<boolean> {
     const session = this.options.registry.get(sessionId);
     if (!session) {
       return false;
@@ -255,6 +281,7 @@ export class TerminalManager {
       ? resetPlainTerminalSession(session)
       : session;
     this.terminalBySessionId.set(sessionId, terminal);
+    this.sessionIdByTerminal.set(terminal, sessionId);
     await this.options.registry.upsert({
       ...nextSession,
       status: willRecreate
@@ -262,7 +289,7 @@ export class TerminalManager {
         : statusForAvailableTerminal(nextSession),
       updatedAt: this.now()
     });
-    terminal.show();
+    terminal.show(false);
     return true;
   }
 
@@ -323,6 +350,9 @@ export class TerminalManager {
       this.outputTrackerBySessionId.delete(sessionId);
       this.outputUpdateBySessionId.delete(sessionId);
       this.terminalBySessionId.delete(sessionId);
+      if (terminal) {
+        this.sessionIdByTerminal.delete(terminal);
+      }
       await this.options.registry.remove(sessionId);
       return true;
     } finally {
@@ -331,10 +361,7 @@ export class TerminalManager {
   }
 
   async handleTerminalClosed(terminal: ManagedTerminal): Promise<void> {
-    const sessionId = getTerminalSessionId(terminal);
-    const session = sessionId
-      ? this.options.registry.get(sessionId)
-      : this.options.registry.list().find((candidate) => candidate.terminalName === terminal.name);
+    const session = this.findSessionForTerminal(terminal);
 
     if (!session) {
       return;
@@ -354,6 +381,7 @@ export class TerminalManager {
         this.killPersistentSession(session);
       }
       this.clearRuntimeSessionState(session.id);
+      this.sessionIdByTerminal.delete(terminal);
       await this.options.registry.remove(session.id);
     } finally {
       this.removingSessionIds.delete(session.id);
@@ -370,6 +398,7 @@ export class TerminalManager {
     }
 
     this.terminalBySessionId.set(session.id, terminal);
+    this.sessionIdByTerminal.set(terminal, session.id);
     await this.options.registry.upsert({
       ...session,
       status: statusForAvailableTerminal(session),
@@ -397,15 +426,18 @@ export class TerminalManager {
     terminal: ManagedTerminal,
     execution: ShellExecutionLike
   ): Promise<void> {
-    const session = this.findSessionForTerminal(terminal);
+    const commandLine = execution.commandLine.value.trim();
+    const agent = detectAgentCommand(commandLine);
+    let session = this.findSessionForTerminal(terminal);
+    if (!session && agent) {
+      session = await this.adoptAgentTerminal(terminal, execution, commandLine, agent);
+    }
     if (!session) {
       return;
     }
 
-    const commandLine = execution.commandLine.value.trim();
-    const agent = detectAgentCommand(commandLine);
     const processName = agent?.label ?? readCommandName(commandLine);
-    await this.options.registry.upsert({
+    const nextSession = await this.options.registry.upsert({
       ...session,
       profileId: agent?.provider ?? session.profileId,
       profileLabel: processName,
@@ -423,8 +455,27 @@ export class TerminalManager {
     this.options.onDidUpdateSession?.();
 
     for await (const output of execution.read()) {
-      await this.recordTerminalOutput(session.id, output);
+      await this.recordTerminalOutput(nextSession.id, output);
     }
+  }
+
+  async handleTerminalShellIntegrationChanged(
+    terminal: ManagedTerminal,
+    shellIntegration: ShellIntegrationLike
+  ): Promise<void> {
+    const session = this.findSessionForTerminal(terminal);
+    const cwd = readCwd(shellIntegration.cwd);
+    if (!session || !cwd || cwd === session.cwd) {
+      return;
+    }
+
+    this.sessionIdByTerminal.set(terminal, session.id);
+    await this.options.registry.upsert({
+      ...session,
+      cwd,
+      updatedAt: this.now()
+    });
+    this.options.onDidUpdateSession?.();
   }
 
   async handleTerminalShellExecutionEnd(
@@ -555,6 +606,7 @@ export class TerminalManager {
     });
     this.ptyBySessionId.set(session.id, pty);
     this.terminalBySessionId.set(session.id, terminal);
+    this.sessionIdByTerminal.set(terminal, session.id);
     return terminal;
   }
 
@@ -573,6 +625,7 @@ export class TerminalManager {
       isTransient: false
     });
     this.terminalBySessionId.set(session.id, terminal);
+    this.sessionIdByTerminal.set(terminal, session.id);
     return terminal;
   }
 
@@ -656,6 +709,41 @@ export class TerminalManager {
     this.options.onDidUpdateSession?.();
   }
 
+  private async adoptAgentTerminal(
+    terminal: ManagedTerminal,
+    execution: ShellExecutionLike,
+    commandLine: string,
+    agent: { provider: string; label: string; model: string }
+  ): Promise<AgentSessionRecord> {
+    const id = this.idFactory();
+    const timestamp = this.now();
+    const cwd = readCwd(execution.cwd)
+      ?? readCwd(terminal.shellIntegration?.cwd)
+      ?? readCwd((terminal.creationOptions as { cwd?: unknown } | undefined)?.cwd)
+      ?? uriToFsPath(this.options.workspaceFolderUri)
+      ?? this.options.workspaceFolderUri;
+    const session = await this.options.registry.upsert({
+      id,
+      profileId: agent.provider,
+      profileLabel: agent.label,
+      provider: agent.provider,
+      model: agent.model,
+      context: 'manual',
+      workspaceFolderUri: this.options.workspaceFolderUri,
+      cwd,
+      remoteName: this.options.remoteName,
+      terminalName: terminal.name,
+      commandLine,
+      lastOutput: `Running ${commandLine}`,
+      createdAt: timestamp,
+      updatedAt: timestamp,
+      status: 'running'
+    });
+    this.terminalBySessionId.set(id, terminal);
+    this.sessionIdByTerminal.set(terminal, id);
+    return session;
+  }
+
   private findTerminal(session: AgentSessionRecord): ManagedTerminal | undefined {
     return this.options.terminalApi.terminals.find((terminal) => {
       const sessionId = getTerminalSessionId(terminal);
@@ -664,7 +752,7 @@ export class TerminalManager {
   }
 
   private findSessionForTerminal(terminal: ManagedTerminal): AgentSessionRecord | undefined {
-    const sessionId = getTerminalSessionId(terminal);
+    const sessionId = getTerminalSessionId(terminal) ?? this.sessionIdByTerminal.get(terminal);
     return sessionId
       ? this.options.registry.get(sessionId)
       : this.options.registry.list().find((candidate) => candidate.terminalName === terminal.name);
@@ -907,6 +995,44 @@ function readModelArg(args: string[]): string | undefined {
     }
   }
   return undefined;
+}
+
+function readCwd(value: unknown): string | undefined {
+  if (!value) {
+    return undefined;
+  }
+  if (typeof value === 'string') {
+    return value || undefined;
+  }
+  if (typeof value === 'object') {
+    const candidate = value as {
+      fsPath?: unknown;
+      path?: unknown;
+      toString?: () => string;
+    };
+    if (typeof candidate.fsPath === 'string' && candidate.fsPath) {
+      return candidate.fsPath;
+    }
+    if (typeof candidate.path === 'string' && candidate.path) {
+      return candidate.path;
+    }
+    const stringValue = candidate.toString?.();
+    if (stringValue && stringValue !== '[object Object]') {
+      return uriToFsPath(stringValue) ?? stringValue;
+    }
+  }
+  return undefined;
+}
+
+function uriToFsPath(uri: string): string | undefined {
+  if (!uri.startsWith('file://')) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(new URL(uri).pathname);
+  } catch {
+    return uri.replace(/^file:\/\//, '');
+  }
 }
 
 function readCommandName(commandLine: string): string {

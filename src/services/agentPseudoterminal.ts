@@ -76,6 +76,19 @@ export interface AgentPseudoterminalCloseOptions {
 
 const DEFAULT_COLUMNS = 80;
 const DEFAULT_ROWS = 24;
+const BLOCKED_TERMINAL_MODES = new Set([
+  '47',
+  '1047',
+  '1048',
+  '1049',
+  '1000',
+  '1002',
+  '1003',
+  '1006',
+  '1007'
+]);
+const DEC_PRIVATE_MODE_PATTERN = /\u001b\[\?([0-9;]+)([hl])/g;
+const MOUSE_INPUT_PATTERN = /\u001b\[M[\s\S]{3}|\u001b\[[<]?\d+(?:;\d+){0,2}[mM]/g;
 
 export class AgentPseudoterminal implements PseudoterminalLike {
   private readonly writeEmitter = new SimpleEmitter<string>();
@@ -111,7 +124,10 @@ export class AgentPseudoterminal implements PseudoterminalLike {
 
     this.disposables.push(
       process.onData((data) => {
-        this.writeEmitter.fire(data);
+        const displayData = sanitizeTerminalDisplayOutput(data);
+        if (displayData) {
+          this.writeEmitter.fire(displayData);
+        }
         void this.options.onOutput(this.options.sessionId, data);
       }),
       process.onExit((exit) => {
@@ -136,7 +152,10 @@ export class AgentPseudoterminal implements PseudoterminalLike {
   }
 
   handleInput(data: string): void {
-    this.write(data);
+    const keyboardInput = stripMouseInput(data);
+    if (keyboardInput) {
+      this.write(keyboardInput);
+    }
   }
 
   setDimensions(dimensions: TerminalDimensionsLike): void {
@@ -183,6 +202,21 @@ export class AgentPseudoterminal implements PseudoterminalLike {
     const killer = this.options.persistentSessionKiller ?? killTmuxSession;
     killer(this.options.persistentSessionName);
   }
+}
+
+function sanitizeTerminalDisplayOutput(data: string): string {
+  return data.replace(DEC_PRIVATE_MODE_PATTERN, (sequence, modes: string, suffix: string) => {
+    const keptModes = modes
+      .split(';')
+      .filter((mode) => !BLOCKED_TERMINAL_MODES.has(mode));
+    return keptModes.length > 0
+      ? `\u001b[?${keptModes.join(';')}${suffix}`
+      : '';
+  });
+}
+
+function stripMouseInput(data: string): string {
+  return data.replace(MOUSE_INPUT_PATTERN, '');
 }
 
 function createTmuxBootstrapCommand(sessionName: string, cwd: string, commandLine: string): string {

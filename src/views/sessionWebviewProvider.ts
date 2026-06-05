@@ -12,7 +12,7 @@ export interface SessionWebviewProviderOptions {
   vscode: typeof vscode;
   registry: SessionRegistry;
   extensionUri: vscode.Uri;
-  onOpenSession: (sessionId: string) => void | Promise<void>;
+  onOpenSession: (sessionId: string) => boolean | void | Promise<boolean | void>;
   onRemoveSession: (sessionId: string) => void | Promise<void>;
   onNewSession: () => AgentSessionRecord | undefined | void | Promise<AgentSessionRecord | undefined | void>;
   onRefresh: () => void | Promise<void>;
@@ -104,7 +104,13 @@ export class SessionWebviewProvider implements vscode.WebviewViewProvider {
     switch (message.command) {
       case 'open':
         this.selectedSessionId = message.sessionId;
-        await this.options.onOpenSession(message.sessionId ?? '');
+        this.renderNow();
+        {
+          const opened = await this.options.onOpenSession(message.sessionId ?? '');
+          if (opened === false && this.selectedSessionId === message.sessionId) {
+            this.selectedSessionId = undefined;
+          }
+        }
         break;
       case 'close':
         if (this.selectedSessionId === message.sessionId) {

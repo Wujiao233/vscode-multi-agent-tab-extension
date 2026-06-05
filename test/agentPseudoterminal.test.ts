@@ -184,6 +184,56 @@ describe('agent pseudoterminal', () => {
     expect(script).toContain('codex --profile "Full Auto"');
   });
 
+  it('strips terminal mouse and alternate-screen mode switches from displayed output only', () => {
+    const process = new FakePtyProcess();
+    const writes: string[] = [];
+    const outputs: string[] = [];
+    const terminal = new AgentPseudoterminal({
+      sessionId: 'session-1',
+      command: {
+        executable: 'claude',
+        args: [],
+        commandLine: 'claude'
+      },
+      cwd: '/repo',
+      env: {},
+      ptyFactory: () => process,
+      onOutput: (_sessionId, data) => {
+        outputs.push(data);
+      },
+      onExit: () => undefined
+    });
+
+    terminal.onDidWrite((data) => writes.push(data));
+    terminal.open(undefined);
+    process.emitData('before\u001b[?1049h\u001b[?1000;1006;1007hafter\u001b[?1049l');
+
+    expect(writes).toEqual(['beforeafter']);
+    expect(outputs).toEqual(['before\u001b[?1049h\u001b[?1000;1006;1007hafter\u001b[?1049l']);
+  });
+
+  it('does not forward mouse wheel escape sequences to the agent process', () => {
+    const process = new FakePtyProcess();
+    const terminal = new AgentPseudoterminal({
+      sessionId: 'session-1',
+      command: {
+        executable: 'claude',
+        args: [],
+        commandLine: 'claude'
+      },
+      cwd: '/repo',
+      env: {},
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('hello\u001b[<64;10;5Mworld\u001b[Mabc');
+
+    expect(process.writes).toEqual(['helloworld']);
+  });
+
   it('detaches persistent tmux sessions on terminal disposal and kills them only for explicit session close', () => {
     const process = new FakePtyProcess();
     const killedSessions: string[] = [];

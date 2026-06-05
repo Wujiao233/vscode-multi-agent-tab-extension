@@ -110,4 +110,53 @@ describe('session webview provider', () => {
     expect(webview.html.indexOf('class="session-card status-ready selected"'))
       .toBeLessThan(webview.html.indexOf('data-session-id="new-session"'));
   });
+
+  it('optimistically selects a clicked session before opening the terminal finishes', () => {
+    const sessions = [
+      makeSession('first', '2026-06-04T00:00:01.000Z', '2026-06-04T00:00:01.000Z'),
+      makeSession('second', '2026-06-04T00:00:02.000Z', '2026-06-04T00:00:02.000Z')
+    ];
+    let messageHandler: ((message: unknown) => void) | undefined;
+    let resolveOpen: ((opened: boolean) => void) | undefined;
+    const provider = new SessionWebviewProvider({
+      vscode: {
+        Uri: {
+          joinPath: (...parts: unknown[]) => ({
+            toString: () => parts.map((part) => String(part)).join('/')
+          })
+        }
+      } as never,
+      registry: {
+        list: () => sessions
+      } as never,
+      extensionUri: { toString: () => 'file:///extension' } as never,
+      onOpenSession: () => new Promise<boolean>((resolve) => {
+        resolveOpen = resolve;
+      }),
+      onRemoveSession: () => undefined,
+      onNewSession: () => undefined,
+      onRefresh: () => undefined
+    });
+    const webview = {
+      options: {},
+      cspSource: 'vscode-resource:',
+      html: '',
+      onDidReceiveMessage: (handler: (message: unknown) => void) => {
+        messageHandler = handler;
+        return { dispose: () => undefined };
+      },
+      asWebviewUri: (uri: { toString(): string }) => ({
+        toString: () => `webview:${uri.toString()}`
+      })
+    };
+
+    provider.resolveWebviewView({ webview } as never);
+    messageHandler?.({ command: 'open', sessionId: 'second' });
+
+    expect(webview.html).toContain('class="session-card status-ready selected"');
+    expect(webview.html.indexOf('class="session-card status-ready selected"'))
+      .toBeLessThan(webview.html.indexOf('data-session-id="second"'));
+
+    resolveOpen?.(true);
+  });
 });

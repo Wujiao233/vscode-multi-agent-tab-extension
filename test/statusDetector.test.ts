@@ -289,4 +289,46 @@ describe('status detector', () => {
       lastOutput: 'What would you like to do?'
     });
   });
+
+  it('keeps Claude interrupt chrome out of the last output line', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 10
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● I checked the current changes and found two issues.',
+      '\u001b[9;1H',
+      'esc to interrupt                       ● high · /effort'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'running',
+      lastOutput: '● I checked the current changes and found two issues.'
+    });
+  });
+
+  it('treats a Claude prompt with unsubmitted input as ready', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 10
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● The implementation is ready to test.',
+      '\u001b[8;1H',
+      'esc to interrupt                       ● high · /effort',
+      '\u001b[10;1H',
+      '> please keep this draft in the input box'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'ready',
+      lastOutput: '● The implementation is ready to test.'
+    });
+  });
 });

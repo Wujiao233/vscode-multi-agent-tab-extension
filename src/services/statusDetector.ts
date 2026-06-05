@@ -126,7 +126,12 @@ export class AgentOutputTracker {
     if (meaningful.length > 0) {
       this.lastMeaningfulOutput = meaningful.at(-1) ?? this.lastMeaningfulOutput;
     }
-    this.currentStatus = inferVisibleAgentStatus(visibleStatusText, this.terminalTitle);
+    this.currentStatus = inferVisibleAgentStatus(
+      normalizedVisibleRows,
+      visibleStatusText,
+      this.terminalTitle,
+      this.options.provider
+    );
   }
 
   private readVisibleRows(): string[] {
@@ -177,13 +182,18 @@ export function inferAgentStatus(output: string): Extract<SessionStatus, 'ready'
 }
 
 function inferVisibleAgentStatus(
+  visibleRows: string[],
   visibleOutput: string,
-  terminalTitle: string
+  terminalTitle: string,
+  provider?: string
 ): Extract<SessionStatus, 'ready' | 'running' | 'waiting'> {
   const visibleText = sanitizeTerminalOutput(visibleOutput).toLowerCase();
   const titleText = sanitizeTerminalOutput(terminalTitle).toLowerCase();
   if (WAITING_PATTERN.test(visibleText) || WAITING_PATTERN.test(titleText)) {
     return 'waiting';
+  }
+  if (isClaudeProvider(provider) && visibleRows.some(isClaudeEditablePromptLine)) {
+    return 'ready';
   }
 
   const visibleCandidate = latestStatusCandidate([
@@ -289,6 +299,9 @@ function isTerminalChromeLine(line: string, provider?: string): boolean {
   if (isClaudeProvider(provider) && isClaudePromptInputLine(line)) {
     return true;
   }
+  if (/^(?:press\s+)?esc to interrupt\b/.test(lower)) {
+    return true;
+  }
   if (SEPARATOR_PATTERN.test(line)) {
     return true;
   }
@@ -342,13 +355,21 @@ function isClaudeProvider(provider: string | undefined): boolean {
 }
 
 function isClaudePromptInputLine(line: string): boolean {
+  const prompt = normalizeClaudePromptLine(line);
+  return /^>\s+\S/.test(prompt) || /^[❯›]\s+\S/.test(prompt);
+}
+
+function isClaudeEditablePromptLine(line: string): boolean {
+  return /^>\s*(?:\S.*)?$/.test(normalizeClaudePromptLine(line));
+}
+
+function normalizeClaudePromptLine(line: string): string {
   const prompt = line
     .trim()
     .replace(/^[│┃|]\s*/, '')
     .replace(/\s*[│┃|]$/, '')
     .trim();
-
-  return /^>\s+\S/.test(prompt) || /^[❯›]\s+\S/.test(prompt);
+  return prompt;
 }
 
 function latestStatusCandidate(candidates: Array<{ status: StatusCandidate; index: number }>): StatusCandidate | undefined {
