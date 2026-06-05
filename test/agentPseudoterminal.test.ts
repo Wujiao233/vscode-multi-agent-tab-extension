@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
   AgentPseudoterminal,
+  ManagedShellPseudoterminal,
   type AgentPseudoterminalOptions,
   type PtyProcess,
   type PtyProcessExit,
@@ -288,5 +289,116 @@ describe('agent pseudoterminal', () => {
 
     expect(process.killed).toBe(true);
     expect(killedSessions).toEqual(['multi-agent-session-1']);
+  });
+
+  it('tracks managed shell command start and end while stripping internal markers from display', () => {
+    const process = new FakePtyProcess();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const writes: string[] = [];
+    const outputs: string[] = [];
+    const starts: string[] = [];
+    const ends: Array<{ commandLine: string; exitCode: number; cwd: string }> = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return process;
+      },
+      onOutput: (_sessionId, data) => {
+        outputs.push(data);
+      },
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: (_sessionId, event) => {
+        ends.push(event);
+      },
+      onExit: () => undefined
+    });
+
+    terminal.onDidWrite((data) => writes.push(data));
+    terminal.open({ columns: 100, rows: 30 });
+    terminal.handleInput?.('echo ok\r');
+    process.emitData('echo ok\r\nok\r\n');
+    process.emitData('\u001b]633;MultiAgentEnd;0;/repo\u0007$ ');
+
+    expect(spawns[0]).toMatchObject({
+      executable: '/bin/bash',
+      args: ['--rcfile', expect.any(String), '-i'],
+      options: {
+        cwd: '/repo',
+        cols: 100,
+        rows: 30
+      }
+    });
+    expect(process.writes).toEqual(['echo ok\r']);
+    expect(starts).toEqual(['echo ok']);
+    expect(outputs).toEqual(['echo ok\r\nok\r\n']);
+    expect(writes.join('')).toBe('echo ok\r\nok\r\n$ ');
+    expect(ends).toEqual([{ commandLine: 'echo ok', exitCode: 0, cwd: '/repo' }]);
+  });
+
+  it('does not treat input submitted inside an active interactive shell command as a new shell command', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const ends: Array<{ commandLine: string; exitCode: number; cwd: string }> = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: (_sessionId, event) => {
+        ends.push(event);
+      },
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('codex\r');
+    terminal.handleInput?.('please inspect this repo\r');
+    process.emitData('\u001b]633;MultiAgentEnd;0;/repo\u0007$ ');
+
+    expect(starts).toEqual(['codex']);
+    expect(ends).toEqual([{ commandLine: 'codex', exitCode: 0, cwd: '/repo' }]);
+  });
+
+  it('buffers split managed shell end markers so they are not shown as terminal output', () => {
+    const process = new FakePtyProcess();
+    const writes: string[] = [];
+    const outputs: string[] = [];
+    const ends: Array<{ commandLine: string; exitCode: number; cwd: string }> = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: (_sessionId, data) => {
+        outputs.push(data);
+      },
+      onCommandStart: () => undefined,
+      onCommandEnd: (_sessionId, event) => {
+        ends.push(event);
+      },
+      onExit: () => undefined
+    });
+
+    terminal.onDidWrite((data) => writes.push(data));
+    terminal.open(undefined);
+    terminal.handleInput?.('echo ok\r');
+    process.emitData('ok\r\n\u001b]633;Multi');
+    process.emitData('AgentEnd;0;/repo\u0007$ ');
+
+    expect(writes.join('')).toBe('ok\r\n$ ');
+    expect(outputs).toEqual(['ok\r\n']);
+    expect(ends).toEqual([{ commandLine: 'echo ok', exitCode: 0, cwd: '/repo' }]);
   });
 });

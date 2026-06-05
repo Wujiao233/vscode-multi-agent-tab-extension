@@ -41,6 +41,7 @@ export function toSessionWebviewItemModel(session: AgentSessionRecord): SessionW
       `Provider: ${session.provider}`,
       `Model: ${session.model}`,
       `Status: ${session.status}`,
+      ...(session.exitCode === undefined ? [] : [`Exit code: ${session.exitCode}`]),
       `Context: ${session.context}`,
       `CWD: ${session.cwd}`,
       `Remote: ${session.remoteName ?? 'local'}`,

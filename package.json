@@ -2,7 +2,7 @@
   "name": "vscode-multi-agent-tab-extension",
   "displayName": "Multi Agent Sessions",
   "description": "Launch and reconnect Codex, Claude, and other code-agent sessions from a VS Code activity-bar view.",
-  "version": "0.0.15",
+  "version": "0.0.16",
   "publisher": "local-dev",
   "private": true,
   "license": "UNLICENSED",

@@ -698,9 +698,103 @@ describe('terminal manager', () => {
     expect(terminalApi.terminals[0].shown).toBe(true);
   });
 
-  it('detects Codex in a plain terminal from process scanning when shell integration does not fire', async () => {
+  it('starts extension-created plain terminals as owned shell PTYs', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
+    const ptyProcess = new FakePtyProcess();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false,
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return ptyProcess;
+      }
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+
+    expect(terminalApi.terminals[0].creationOptions.pty).toBeDefined();
+    expect(terminalApi.terminals[0].creationOptions.shellPath).toBeUndefined();
+    expect(terminalApi.terminals[0].creationOptions.shellArgs).toBeUndefined();
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
+    expect(spawns[0].options).toMatchObject({
+      cwd: '/repo',
+      cols: 100,
+      rows: 30
+    });
+  });
+
+  it('updates extension-created terminal command output and exit code from the owned shell PTY', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const ptyProcess = new FakePtyProcess();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false,
+      ptyFactory: () => ptyProcess
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
+    terminalApi.terminals[0].creationOptions.pty?.handleInput?.('npm test\r');
+    await waitForCondition(() => registry.get('terminal-1')?.lastOutput === 'Running npm test');
+    ptyProcess.emitData('npm test\r\ntest failed\r\n');
+    ptyProcess.emitData('\u001b]633;MultiAgentEnd;1;/repo\u0007$ ');
+    await waitForCondition(() => registry.get('terminal-1')?.status === 'ready');
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'terminal',
+      profileLabel: 'Terminal',
+      commandLine: undefined,
+      status: 'ready',
+      lastOutput: 'test failed · exit 1',
+      exitCode: 1
+    });
+  });
+
+  it('uses the command line plus exit code when an extension-created terminal command has no output', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const ptyProcess = new FakePtyProcess();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false,
+      ptyFactory: () => ptyProcess
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
+    terminalApi.terminals[0].creationOptions.pty?.handleInput?.('true\r');
+    ptyProcess.emitData('\u001b]633;MultiAgentEnd;0;/repo\u0007$ ');
+    await waitForCondition(() => registry.get('terminal-1')?.exitCode === 0);
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      status: 'ready',
+      lastOutput: 'true · exit 0',
+      exitCode: 0
+    });
+  });
+
+  it('keeps Codex output from an extension-created terminal owned shell PTY instead of process-scan node wrappers', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const ptyProcess = new FakePtyProcess();
     const processInspector = new FakeProcessInspector();
     const manager = new TerminalManager({
       registry,
@@ -710,11 +804,56 @@ describe('terminal manager', () => {
       now: () => '2026-06-04T00:00:01.000Z',
       idFactory: () => 'terminal-1',
       useTmuxPersistence: false,
-      processInspector
+      processInspector,
+      ptyFactory: () => ptyProcess
     });
 
     await manager.startTerminalSession({ cwd: '/repo' });
-    terminalApi.terminals[0].processId = Promise.resolve(100);
+    terminalApi.terminals[0].processId = Promise.resolve(700);
+    terminalApi.terminals[0].creationOptions.pty?.open({ columns: 100, rows: 30 });
+    terminalApi.terminals[0].creationOptions.pty?.handleInput?.('codex --model gpt-5.5\r');
+    processInspector.descendantsByRootPid.set(700, [{
+      pid: 701,
+      parentPid: 700,
+      commandLine: 'node /usr/local/lib/node_modules/@openai/codex/bin/codex.js --model gpt-5.5',
+      cwd: '/repo'
+    }]);
+
+    ptyProcess.emitData([
+      '\u001b[2J\u001b[H',
+      'Final answer from Codex',
+      '\u001b[10;1H\u001b[2K',
+      '· Ready · Context 6% used · 14.8K used'
+    ].join(''));
+    await manager.scanTerminalProcesses();
+    await waitForCondition(() => registry.get('terminal-1')?.lastOutput === 'Final answer from Codex');
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'codex',
+      profileLabel: 'Codex',
+      commandLine: 'codex --model gpt-5.5',
+      status: 'ready',
+      lastOutput: 'Final answer from Codex'
+    });
+  });
+
+  it('detects Codex in a plain terminal from process scanning when shell integration does not fire', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const externalTerminal = new FakeTerminal({ name: 'bash', cwd: '/repo' }, 100);
+    terminalApi.terminals.push(externalTerminal);
+    const processInspector = new FakeProcessInspector();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'adopted-1',
+      useTmuxPersistence: false,
+      processInspector
+    });
+
     processInspector.descendantsByRootPid.set(100, [{
       pid: 101,
       parentPid: 100,
@@ -724,7 +863,7 @@ describe('terminal manager', () => {
 
     await manager.scanTerminalProcesses();
 
-    expect(registry.get('terminal-1')).toMatchObject({
+    expect(registry.get('adopted-1')).toMatchObject({
       provider: 'codex',
       profileLabel: 'Codex',
       model: 'gpt-5.5',
@@ -735,9 +874,11 @@ describe('terminal manager', () => {
     });
   });
 
-  it('detects Claude in a plain terminal from a node wrapper process', async () => {
+  it('uses a friendly Codex fallback when process scanning only sees the node wrapper', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
+    const externalTerminal = new FakeTerminal({ name: 'bash', cwd: '/repo' }, 100);
+    terminalApi.terminals.push(externalTerminal);
     const processInspector = new FakeProcessInspector();
     const manager = new TerminalManager({
       registry,
@@ -745,13 +886,45 @@ describe('terminal manager', () => {
       workspaceFolderUri: 'file:///repo',
       remoteName: undefined,
       now: () => '2026-06-04T00:00:01.000Z',
-      idFactory: () => 'terminal-1',
+      idFactory: () => 'adopted-1',
       useTmuxPersistence: false,
       processInspector
     });
 
-    await manager.startTerminalSession({ cwd: '/repo' });
-    terminalApi.terminals[0].processId = Promise.resolve(200);
+    processInspector.descendantsByRootPid.set(100, [{
+      pid: 101,
+      parentPid: 100,
+      commandLine: 'node /usr/local/lib/node_modules/@openai/codex/bin/codex.js --model gpt-5.5',
+      cwd: '/repo/packages/app'
+    }]);
+
+    await manager.scanTerminalProcesses();
+
+    expect(registry.get('adopted-1')).toMatchObject({
+      provider: 'codex',
+      profileLabel: 'Codex',
+      status: 'running',
+      lastOutput: 'Running Codex'
+    });
+  });
+
+  it('detects Claude in a plain terminal from a node wrapper process', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const externalTerminal = new FakeTerminal({ name: 'bash', cwd: '/repo' }, 200);
+    terminalApi.terminals.push(externalTerminal);
+    const processInspector = new FakeProcessInspector();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'adopted-1',
+      useTmuxPersistence: false,
+      processInspector
+    });
+
     processInspector.descendantsByRootPid.set(200, [{
       pid: 201,
       parentPid: 200,
@@ -761,7 +934,7 @@ describe('terminal manager', () => {
 
     await manager.scanTerminalProcesses();
 
-    expect(registry.get('terminal-1')).toMatchObject({
+    expect(registry.get('adopted-1')).toMatchObject({
       provider: 'claude',
       profileLabel: 'Claude',
       model: 'sonnet',
@@ -809,6 +982,8 @@ describe('terminal manager', () => {
   it('resets a process-detected manual agent session when the agent child process exits', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
+    const externalTerminal = new FakeTerminal({ name: 'bash', cwd: '/repo' }, 400);
+    terminalApi.terminals.push(externalTerminal);
     const processInspector = new FakeProcessInspector();
     const manager = new TerminalManager({
       registry,
@@ -816,13 +991,11 @@ describe('terminal manager', () => {
       workspaceFolderUri: 'file:///repo',
       remoteName: undefined,
       now: () => '2026-06-04T00:00:01.000Z',
-      idFactory: () => 'terminal-1',
+      idFactory: () => 'adopted-1',
       useTmuxPersistence: false,
       processInspector
     });
 
-    await manager.startTerminalSession({ cwd: '/repo' });
-    terminalApi.terminals[0].processId = Promise.resolve(400);
     processInspector.descendantsByRootPid.set(400, [{
       pid: 401,
       parentPid: 400,
@@ -835,7 +1008,7 @@ describe('terminal manager', () => {
     processInspector.cwdByPid.set(400, '/repo/app');
     await manager.scanTerminalProcesses();
 
-    expect(registry.get('terminal-1')).toMatchObject({
+    expect(registry.get('adopted-1')).toMatchObject({
       provider: 'terminal',
       profileLabel: 'Terminal',
       model: 'shell',
@@ -849,7 +1022,49 @@ describe('terminal manager', () => {
   it('does not overwrite meaningful output or create duplicate sessions on repeated process scans', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
+    const externalTerminal = new FakeTerminal({ name: 'bash', cwd: '/repo' }, 500);
+    terminalApi.terminals.push(externalTerminal);
     const processInspector = new FakeProcessInspector();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'adopted-1',
+      useTmuxPersistence: false,
+      processInspector
+    });
+
+    processInspector.descendantsByRootPid.set(500, [{
+      pid: 501,
+      parentPid: 500,
+      commandLine: 'codex --model gpt-5.5',
+      cwd: '/repo'
+    }]);
+    await manager.scanTerminalProcesses();
+    await registry.upsert({
+      ...registry.get('adopted-1')!,
+      lastOutput: 'Agent says done'
+    });
+
+    await manager.scanTerminalProcesses();
+
+    expect(registry.list()).toHaveLength(1);
+    expect(registry.get('adopted-1')).toMatchObject({
+      provider: 'codex',
+      lastOutput: 'Agent says done'
+    });
+  });
+
+  it('does not let process scanning overwrite Codex shell output with the node wrapper while the shell execution is active', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const processInspector = new FakeProcessInspector();
+    let finishExecution!: () => void;
+    const executionFinished = new Promise<void>((resolve) => {
+      finishExecution = resolve;
+    });
     const manager = new TerminalManager({
       registry,
       terminalApi,
@@ -862,26 +1077,37 @@ describe('terminal manager', () => {
     });
 
     await manager.startTerminalSession({ cwd: '/repo' });
-    terminalApi.terminals[0].processId = Promise.resolve(500);
-    processInspector.descendantsByRootPid.set(500, [{
-      pid: 501,
-      parentPid: 500,
-      commandLine: 'codex --model gpt-5.5',
+    terminalApi.terminals[0].processId = Promise.resolve(550);
+    const execution = {
+      commandLine: { value: 'codex --model gpt-5.5', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo' },
+      read: async function* () {
+        yield 'Final answer from Codex\nReady\n';
+        await executionFinished;
+      }
+    };
+
+    const runningExecution = manager.handleTerminalShellExecution(terminalApi.terminals[0], execution);
+    await waitForCondition(() => registry.get('terminal-1')?.lastOutput === 'Final answer from Codex');
+    processInspector.descendantsByRootPid.set(550, [{
+      pid: 551,
+      parentPid: 550,
+      commandLine: 'node /usr/local/lib/node_modules/@openai/codex/bin/codex.js --model gpt-5.5',
       cwd: '/repo'
     }]);
-    await manager.scanTerminalProcesses();
-    await registry.upsert({
-      ...registry.get('terminal-1')!,
-      lastOutput: 'Agent says done'
-    });
 
     await manager.scanTerminalProcesses();
 
-    expect(registry.list()).toHaveLength(1);
     expect(registry.get('terminal-1')).toMatchObject({
       provider: 'codex',
-      lastOutput: 'Agent says done'
+      profileLabel: 'Codex',
+      commandLine: 'codex --model gpt-5.5',
+      status: 'ready',
+      lastOutput: 'Final answer from Codex'
     });
+
+    finishExecution();
+    await runningExecution;
   });
 
   it('does not let process scanning take over direct pseudoterminal agent sessions', async () => {
@@ -946,7 +1172,7 @@ describe('terminal manager', () => {
       profileLabel: 'Terminal',
       commandLine: undefined
     });
-    expect(terminalApi.terminals[0].creationOptions.pty).toBeUndefined();
+    expect(terminalApi.terminals[0].creationOptions.pty).toBeDefined();
     expect(registry.get('terminal-1')).toMatchObject({
       provider: 'codex',
       profileLabel: 'Codex',
@@ -1277,6 +1503,86 @@ describe('terminal manager', () => {
     });
   });
 
+  it('stores plain terminal command exit codes and appends them to the last output line', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    const failingExecution = {
+      commandLine: { value: 'npm test', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo' },
+      read: async function* () {
+        yield 'test failed\n';
+      }
+    };
+
+    await manager.handleTerminalShellExecution(terminalApi.terminals[0], failingExecution);
+    await manager.handleTerminalShellExecutionEnd(terminalApi.terminals[0], failingExecution, {
+      exitCode: 1
+    });
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      provider: 'terminal',
+      profileLabel: 'Terminal',
+      status: 'ready',
+      lastOutput: 'test failed · exit 1',
+      exitCode: 1
+    });
+  });
+
+  it('clears stale plain terminal exit codes when a new command starts', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+    const terminalApi = new FakeTerminalApi();
+    const manager = new TerminalManager({
+      registry,
+      terminalApi,
+      workspaceFolderUri: 'file:///repo',
+      remoteName: undefined,
+      now: () => '2026-06-04T00:00:01.000Z',
+      idFactory: () => 'terminal-1',
+      useTmuxPersistence: false
+    });
+
+    await manager.startTerminalSession({ cwd: '/repo' });
+    await registry.upsert({
+      ...registry.get('terminal-1')!,
+      exitCode: 1,
+      lastOutput: 'previous failure'
+    });
+    const execution = {
+      commandLine: { value: 'true', isTrusted: true, confidence: 2 },
+      cwd: { fsPath: '/repo' },
+      read: async function* () {}
+    };
+
+    await manager.handleTerminalShellExecution(terminalApi.terminals[0], execution);
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      status: 'running',
+      lastOutput: 'Running true'
+    });
+    expect(registry.get('terminal-1')?.exitCode).toBeUndefined();
+
+    await manager.handleTerminalShellExecutionEnd(terminalApi.terminals[0], execution, {
+      exitCode: 0
+    });
+
+    expect(registry.get('terminal-1')).toMatchObject({
+      status: 'ready',
+      lastOutput: 'Shell ready · exit 0',
+      exitCode: 0
+    });
+  });
+
   it('keeps an idle plain terminal ready when switching away and opening it again', async () => {
     const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
     const terminalApi = new FakeTerminalApi();
@@ -1435,7 +1741,7 @@ describe('terminal manager', () => {
       cwd: '/repo',
       env: { MULTI_AGENT_SESSION_ID: 'terminal-1' }
     });
-    expect(terminalApi.terminals[0].creationOptions.pty).toBeUndefined();
+    expect(terminalApi.terminals[0].creationOptions.pty).toBeDefined();
     expect(terminalApi.terminals[0].shown).toBe(true);
     expect(registry.get('terminal-1')).toMatchObject({
       profileLabel: 'Terminal',

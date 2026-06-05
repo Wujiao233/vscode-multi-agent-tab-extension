@@ -40,6 +40,17 @@ describe('session webview', () => {
     });
   });
 
+  it('includes exit code in the tooltip without appending it to the third line', () => {
+    expect(toSessionWebviewItemModel({
+      ...session,
+      lastOutput: 'test failed',
+      exitCode: 1
+    })).toMatchObject({
+      output: 'test failed',
+      tooltip: expect.stringContaining('Exit code: 1')
+    });
+  });
+
   it('renders themed three-line session cards with open and close actions', () => {
     const html = renderSessionsHtml({
       items: [toSessionWebviewItemModel(session)],

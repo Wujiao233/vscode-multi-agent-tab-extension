@@ -12,6 +12,9 @@ import {
   hasTmuxSession,
   isTmuxAvailable,
   killTmuxSession,
+  ManagedShellPseudoterminal,
+  type ManagedShellCommandEndEvent,
+  type ManagedShellCommandStartEvent,
   type PersistentSessionKiller,
   type PseudoterminalLike,
   type PtyProcessExit,
@@ -107,7 +110,7 @@ export class TerminalManager {
   private readonly sessionIdByTerminal = new WeakMap<ManagedTerminal, string>();
   private readonly sessionIdByProcessId = new Map<number, string>();
   private readonly processIdBySessionId = new Map<string, number>();
-  private readonly ptyBySessionId = new Map<string, AgentPseudoterminal>();
+  private readonly ptyBySessionId = new Map<string, PseudoterminalLike>();
   private readonly outputTrackerBySessionId = new Map<string, AgentOutputTracker>();
   private readonly outputUpdateBySessionId = new Map<string, Promise<void>>();
   private readonly activeExecutionIdBySessionId = new Map<string, number>();
@@ -214,6 +217,11 @@ export class TerminalManager {
       MULTI_AGENT_PROVIDER: 'terminal',
       MULTI_AGENT_MODEL: 'shell'
     };
+    const pty = this.createManagedShellPty({
+      sessionId: id,
+      cwd: startOptions.cwd,
+      env
+    });
     const session = await this.options.registry.upsert({
       id,
       profileId: 'terminal',
@@ -235,6 +243,7 @@ export class TerminalManager {
     try {
       terminal = this.options.terminalApi.createTerminal({
         name: terminalName,
+        pty,
         cwd: startOptions.cwd,
         env,
         location: this.terminalLocation,
@@ -246,6 +255,7 @@ export class TerminalManager {
     }
 
     this.registerTerminalSession(terminal, id);
+    this.ptyBySessionId.set(id, pty);
     terminal.show(false);
     return session;
   }
@@ -374,7 +384,7 @@ export class TerminalManager {
     }
 
     const pty = this.ptyBySessionId.get(sessionId);
-    if (pty) {
+    if (pty?.write) {
       pty.write('\x03');
     } else {
       terminal.sendText?.('\x03', false);
@@ -519,6 +529,8 @@ export class TerminalManager {
       cwd,
       commandLine,
       lastOutput: `Running ${commandLine}`,
+      exitCode: undefined,
+      exitReason: undefined,
       status: 'running',
       updatedAt: this.now()
     });
@@ -579,9 +591,12 @@ export class TerminalManager {
       ?? readCwd(terminal.shellIntegration?.cwd)
       ?? latestSession.cwd;
     const currentOutput = normalizeStoredAgentOutput(latestSession.lastOutput, latestSession.provider);
-    const lastOutput = currentOutput && currentOutput !== `Running ${commandLine}`
+    const baseOutput = currentOutput && currentOutput !== `Running ${commandLine}`
       ? currentOutput
       : resetManualTerminal ? 'Shell ready' : currentOutput;
+    const lastOutput = resetManualTerminal
+      ? formatCommandResultOutput(baseOutput || commandLine || 'Shell ready', event.exitCode)
+      : baseOutput;
     await this.options.registry.upsert({
       ...latestSession,
       profileId: resetManualTerminal ? 'terminal' : latestSession.profileId,
@@ -591,6 +606,8 @@ export class TerminalManager {
       cwd,
       commandLine: resetManualTerminal ? undefined : latestSession.commandLine,
       lastOutput,
+      exitCode: event.exitCode,
+      exitReason: undefined,
       status: 'ready',
       updatedAt: this.now()
     });
@@ -637,28 +654,35 @@ export class TerminalManager {
     shellPid: number,
     detected: DetectedAgentProcess
   ): Promise<void> {
+    const latestSession = this.options.registry.get(session.id) ?? session;
+    const hasActiveShellExecution = this.activeExecutionIdBySessionId.has(latestSession.id);
     const cwd = detected.cwd
       ?? await this.processInspector.readProcessCwd(detected.pid).catch(() => undefined)
       ?? readCwd(terminal.shellIntegration?.cwd)
       ?? await this.processInspector.readProcessCwd(shellPid).catch(() => undefined)
       ?? readCwd((terminal.creationOptions as { cwd?: unknown } | undefined)?.cwd)
-      ?? session.cwd;
-    const currentOutput = normalizeStoredAgentOutput(session.lastOutput, session.provider);
-    const lastOutput = shouldPreserveProcessScanOutput(currentOutput, session.commandLine)
+      ?? latestSession.cwd;
+    const currentOutput = normalizeStoredAgentOutput(latestSession.lastOutput, latestSession.provider);
+    const runningOutput = formatDetectedProcessRunningOutput(detected);
+    const lastOutput = hasActiveShellExecution
+      ? currentOutput || runningOutput
+      : shouldPreserveProcessScanOutput(currentOutput, latestSession.commandLine, detected.label)
       ? currentOutput
-      : `Running ${detected.commandLine}`;
+      : runningOutput;
     const nextSession = await this.options.registry.upsert({
-      ...session,
+      ...latestSession,
       profileId: detected.provider,
       profileLabel: detected.label,
       provider: detected.provider,
       model: detected.model,
       context: 'manual',
       cwd,
-      commandLine: detected.commandLine,
+      commandLine: hasActiveShellExecution && latestSession.commandLine
+        ? latestSession.commandLine
+        : detected.commandLine,
       lastOutput,
       terminalPid: shellPid,
-      status: 'running',
+      status: hasActiveShellExecution ? latestSession.status : 'running',
       updatedAt: this.now()
     });
     this.agentProcessPidBySessionId.set(nextSession.id, detected.pid);
@@ -692,7 +716,7 @@ export class TerminalManager {
       remoteName: this.options.remoteName,
       terminalName: terminal.name,
       commandLine: detected.commandLine,
-      lastOutput: `Running ${detected.commandLine}`,
+      lastOutput: formatDetectedProcessRunningOutput(detected),
       terminalPid: shellPid,
       createdAt: timestamp,
       updatedAt: timestamp,
@@ -720,7 +744,11 @@ export class TerminalManager {
       ?? readCwd((terminal.creationOptions as { cwd?: unknown } | undefined)?.cwd)
       ?? latestSession.cwd;
     const currentOutput = normalizeStoredAgentOutput(latestSession.lastOutput, latestSession.provider);
-    const lastOutput = shouldPreserveProcessScanOutput(currentOutput, latestSession.commandLine)
+    const lastOutput = shouldPreserveProcessScanOutput(
+      currentOutput,
+      latestSession.commandLine,
+      latestSession.profileLabel
+    )
       ? currentOutput
       : 'Shell ready';
     await this.options.registry.upsert({
@@ -818,6 +846,97 @@ export class TerminalManager {
     });
   }
 
+  private createManagedShellPty(options: {
+    sessionId: string;
+    cwd: string;
+    env: Record<string, string>;
+  }): ManagedShellPseudoterminal {
+    return new ManagedShellPseudoterminal({
+      sessionId: options.sessionId,
+      cwd: options.cwd,
+      env: mergeProcessEnv(options.env),
+      ptyFactory: this.ptyFactory,
+      onOutput: (sessionId, data) => this.recordTerminalOutput(sessionId, data),
+      onDimensionsChange: (sessionId, dimensions) => this.resizeOutputTracker(sessionId, dimensions),
+      onCommandStart: (sessionId, event) => this.handleManagedShellCommandStart(sessionId, event),
+      onCommandEnd: (sessionId, event) => this.handleManagedShellCommandEnd(sessionId, event),
+      onExit: (sessionId, exit) => this.handlePtyExit(sessionId, exit)
+    });
+  }
+
+  private async handleManagedShellCommandStart(
+    sessionId: string,
+    event: ManagedShellCommandStartEvent
+  ): Promise<void> {
+    const session = this.options.registry.get(sessionId);
+    if (!session) {
+      return;
+    }
+
+    const commandLine = event.commandLine.trim();
+    if (!commandLine) {
+      return;
+    }
+
+    const agent = detectAgentCommand(commandLine);
+    const processName = agent?.label ?? readCommandName(commandLine);
+    const executionId = this.nextExecutionId++;
+    const nextSession = await this.options.registry.upsert({
+      ...session,
+      profileId: agent?.provider ?? 'terminal',
+      profileLabel: processName,
+      provider: agent?.provider ?? 'terminal',
+      model: agent?.model ?? 'shell',
+      context: 'manual',
+      commandLine,
+      lastOutput: `Running ${commandLine}`,
+      exitCode: undefined,
+      exitReason: undefined,
+      status: 'running',
+      updatedAt: this.now()
+    });
+    this.activeExecutionIdBySessionId.set(nextSession.id, executionId);
+    this.options.onDidUpdateSession?.();
+  }
+
+  private async handleManagedShellCommandEnd(
+    sessionId: string,
+    event: ManagedShellCommandEndEvent
+  ): Promise<void> {
+    const session = this.options.registry.get(sessionId);
+    if (!session) {
+      return;
+    }
+
+    await (this.outputUpdateBySessionId.get(session.id) ?? Promise.resolve()).catch(() => undefined);
+    this.activeExecutionIdBySessionId.delete(session.id);
+    this.agentProcessPidBySessionId.delete(session.id);
+
+    const latestSession = this.options.registry.get(session.id) ?? session;
+    const currentOutput = normalizeStoredAgentOutput(latestSession.lastOutput, latestSession.provider);
+    const baseOutput = currentOutput && currentOutput !== `Running ${event.commandLine}`
+      ? currentOutput
+      : event.commandLine || 'Shell ready';
+    await this.options.registry.upsert({
+      ...latestSession,
+      profileId: 'terminal',
+      profileLabel: 'Terminal',
+      provider: 'terminal',
+      model: 'shell',
+      context: 'manual',
+      cwd: event.cwd || latestSession.cwd,
+      commandLine: undefined,
+      lastOutput: formatCommandResultOutput(baseOutput, event.exitCode),
+      exitCode: event.exitCode,
+      exitReason: undefined,
+      status: 'ready',
+      updatedAt: this.now()
+    });
+    this.outputTrackerBySessionId.delete(session.id);
+    this.outputUpdateBySessionId.delete(session.id);
+    this.options.onDidUpdateSession?.();
+  }
+
   private recreateTerminal(session: AgentSessionRecord): ManagedTerminal | undefined {
     if (!session.commandLine) {
       return undefined;
@@ -859,13 +978,20 @@ export class TerminalManager {
       MULTI_AGENT_PROVIDER: 'terminal',
       MULTI_AGENT_MODEL: 'shell'
     };
+    const pty = this.createManagedShellPty({
+      sessionId: session.id,
+      cwd: session.cwd,
+      env
+    });
     const terminal = this.options.terminalApi.createTerminal({
       name: session.terminalName,
+      pty,
       cwd: session.cwd,
       env,
       location: this.terminalLocation,
       isTransient: false
     });
+    this.ptyBySessionId.set(session.id, pty);
     this.registerTerminalSession(terminal, session.id);
     return terminal;
   }
@@ -1135,12 +1261,56 @@ function isPlainTerminalSession(session: AgentSessionRecord): boolean {
     || session.profileId === 'terminal';
 }
 
-function shouldPreserveProcessScanOutput(output: string, commandLine: string | undefined): boolean {
+function shouldPreserveProcessScanOutput(
+  output: string,
+  commandLine: string | undefined,
+  profileLabel?: string
+): boolean {
   return Boolean(
     output
     && output !== 'Shell ready'
-    && output !== `Running ${commandLine ?? ''}`
+    && !isProcessScanRunningOutput(output, commandLine, profileLabel)
   );
+}
+
+function isProcessScanRunningOutput(
+  output: string,
+  commandLine: string | undefined,
+  profileLabel?: string
+): boolean {
+  if (commandLine && output === `Running ${commandLine}`) {
+    return true;
+  }
+  if (profileLabel && output === `Running ${profileLabel}`) {
+    return true;
+  }
+  return false;
+}
+
+function formatDetectedProcessRunningOutput(detected: DetectedAgentProcess): string {
+  return `Running ${isNodeAgentWrapperCommand(detected.commandLine) ? detected.label : detected.commandLine}`;
+}
+
+function isNodeAgentWrapperCommand(commandLine: string): boolean {
+  let executable = '';
+  try {
+    ({ executable } = splitCommandLine(commandLine));
+  } catch {
+    return false;
+  }
+  const binary = executable.split(/[\\/]/).at(-1)?.toLowerCase() ?? executable.toLowerCase();
+  return binary === 'node' || binary === 'nodejs';
+}
+
+function formatCommandResultOutput(output: string, exitCode: number | undefined): string {
+  if (exitCode === undefined) {
+    return output;
+  }
+  return `${stripExistingExitSuffix(output || 'Shell ready')} · exit ${exitCode}`;
+}
+
+function stripExistingExitSuffix(output: string): string {
+  return output.replace(/\s+·\s+exit\s+-?\d+$/i, '');
 }
 
 function resetPlainTerminalSession(session: AgentSessionRecord): AgentSessionRecord {
