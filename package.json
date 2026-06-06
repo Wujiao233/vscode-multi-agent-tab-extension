@@ -145,12 +145,6 @@
         }
       }
     },
-    "configurationDefaults": {
-      "terminal.integrated.commandsToSkipShell": [
-        "workbench.action.terminal.copySelection",
-        "workbench.action.showCommands"
-      ]
-    },
     "viewsContainers": {
       "activitybar": [
         {
@@ -193,24 +187,14 @@
       {
         "command": "multiAgentSessions.newSession",
         "key": "ctrl+alt+a ctrl+alt+n",
-        "mac": "cmd+alt+a cmd+alt+n"
+        "mac": "cmd+alt+a cmd+alt+n",
+        "when": "!terminalFocus"
       },
       {
         "command": "multiAgentSessions.focus",
         "key": "ctrl+alt+a ctrl+alt+s",
-        "mac": "cmd+alt+a cmd+alt+s"
-      },
-      {
-        "command": "workbench.action.terminal.copySelection",
-        "key": "ctrl+c",
-        "mac": "cmd+c",
-        "when": "terminalFocus && terminalTextSelected"
-      },
-      {
-        "command": "workbench.action.showCommands",
-        "key": "ctrl+shift+p",
-        "mac": "shift+cmd+p",
-        "when": "terminalFocus"
+        "mac": "cmd+alt+a cmd+alt+s",
+        "when": "!terminalFocus"
       }
     ]
   },

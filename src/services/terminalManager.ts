@@ -593,7 +593,7 @@ export class TerminalManager {
     const currentOutput = normalizeStoredAgentOutput(latestSession.lastOutput, latestSession.provider);
     const baseOutput = currentOutput && currentOutput !== `Running ${commandLine}`
       ? currentOutput
-      : resetManualTerminal ? 'Shell ready' : currentOutput;
+      : resetManualTerminal ? commandLine || 'Shell ready' : currentOutput;
     const lastOutput = resetManualTerminal
       ? formatCommandResultOutput(baseOutput || commandLine || 'Shell ready', event.exitCode)
       : baseOutput;

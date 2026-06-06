@@ -299,6 +299,9 @@ function isStoredOutputChromeLine(line: string, provider?: string): boolean {
     return true;
   }
   const lower = line.toLowerCase();
+  if (isClaudeProvider(provider) && isClaudeFooterChromeLine(line)) {
+    return true;
+  }
   if (isClaudeProvider(provider) && isClaudePromptChromeLine(line)) {
     return true;
   }
@@ -319,6 +322,9 @@ function isStoredOutputChromeLine(line: string, provider?: string): boolean {
 
 function isTerminalChromeLine(line: string, provider?: string): boolean {
   const lower = line.toLowerCase();
+  if (isClaudeProvider(provider) && isClaudeFooterChromeLine(line)) {
+    return true;
+  }
   if (isClaudeProvider(provider) && isClaudePromptChromeLine(line)) {
     return true;
   }
@@ -375,6 +381,11 @@ function isTerminalChromeLine(line: string, provider?: string): boolean {
 
 function isClaudeProvider(provider: string | undefined): boolean {
   return provider?.toLowerCase() === 'claude';
+}
+
+function isClaudeFooterChromeLine(line: string): boolean {
+  const normalized = line.trim().replace(/^[·•●*✢✣✤✥✦✧✶✻✽]\s*/, '');
+  return /^plan mode (?:on|off)\b/i.test(normalized);
 }
 
 function isClaudePromptInputLine(line: string): boolean {

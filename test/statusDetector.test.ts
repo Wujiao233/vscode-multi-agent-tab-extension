@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   AgentOutputTracker,
   inferAgentStatus,
+  normalizeStoredAgentOutput,
   summarizeAgentOutput
 } from '../src/services/statusDetector.js';
 
@@ -395,6 +396,49 @@ describe('status detector', () => {
     expect(tracker.snapshot()).toMatchObject({
       status: 'ready',
       lastOutput: '● The implementation is ready to test.'
+    });
+  });
+
+  it('keeps Claude plan mode footer out of the last output line', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 10
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● I switched into planning and will inspect the code first.',
+      '\u001b[10;1H\u001b[2K',
+      'Plan mode on'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      lastOutput: '● I switched into planning and will inspect the code first.'
+    });
+  });
+
+  it('cleans a persisted Claude plan mode footer placeholder', () => {
+    expect(normalizeStoredAgentOutput('Plan mode on', 'claude')).toBe('');
+  });
+
+  it('still treats a visible Claude permission prompt as waiting output', async () => {
+    const tracker = new AgentOutputTracker({
+      provider: 'claude',
+      columns: 100,
+      rows: 8
+    });
+
+    await tracker.push([
+      '\u001b[2J\u001b[H',
+      '● I need permission to continue.',
+      '\u001b[8;1H',
+      'Do you want to allow this command?'
+    ].join(''));
+
+    expect(tracker.snapshot()).toMatchObject({
+      status: 'waiting',
+      lastOutput: 'Do you want to allow this command?'
     });
   });
 });

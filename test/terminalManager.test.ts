@@ -1578,7 +1578,7 @@ describe('terminal manager', () => {
 
     expect(registry.get('terminal-1')).toMatchObject({
       status: 'ready',
-      lastOutput: 'Shell ready · exit 0',
+      lastOutput: 'true · exit 0',
       exitCode: 0
     });
   });

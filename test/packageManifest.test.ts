@@ -20,28 +20,36 @@ describe('package manifest', () => {
     expect(menus['view/item/context']).toBeUndefined();
   });
 
-  it('routes common macOS terminal shortcuts back to VS Code commands', () => {
+  it('does not globally override terminal-focused shortcuts', () => {
     const keybindings = packageJson.contributes.keybindings;
-    const configurationDefaults = packageJson.contributes.configurationDefaults;
+    const configurationDefaults = (packageJson.contributes as {
+      configurationDefaults?: Record<string, unknown>;
+    }).configurationDefaults;
 
     expect(keybindings).toEqual(expect.arrayContaining([
       expect.objectContaining({
+        command: 'multiAgentSessions.newSession',
+        mac: 'cmd+alt+a cmd+alt+n',
+        when: '!terminalFocus'
+      }),
+      expect.objectContaining({
+        command: 'multiAgentSessions.focus',
+        mac: 'cmd+alt+a cmd+alt+s',
+        when: '!terminalFocus'
+      })
+    ]));
+    expect(keybindings).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({
         command: 'workbench.action.terminal.copySelection',
-        mac: 'cmd+c',
-        when: 'terminalFocus && terminalTextSelected'
+        when: expect.stringContaining('terminalFocus')
       }),
       expect.objectContaining({
         command: 'workbench.action.showCommands',
-        mac: 'shift+cmd+p',
-        when: 'terminalFocus'
+        when: expect.stringContaining('terminalFocus')
       })
     ]));
-    expect(configurationDefaults).toMatchObject({
-      'terminal.integrated.commandsToSkipShell': expect.arrayContaining([
-        'workbench.action.terminal.copySelection',
-        'workbench.action.showCommands'
-      ])
-    });
+    expect(configurationDefaults ?? {}).not.toHaveProperty('terminal.integrated.commandsToSkipShell');
+    expect(configurationDefaults ?? {}).not.toHaveProperty('terminal.integrated.sendKeybindingsToShell');
   });
 
   it('activates after startup and enables terminal agent process detection by default', () => {
