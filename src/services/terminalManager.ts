@@ -1,7 +1,10 @@
+import * as path from 'node:path';
+
 import type { AgentSessionRecord } from '../domain/session.js';
 import {
   detectAgentCommand,
   detectAgentProcess,
+  splitShellCommandSegments,
   type DetectedAgentProcess
 } from './agentCommandDetector.js';
 import type { AgentProfileDefinition } from './agentDefinitions.js';
@@ -10,11 +13,15 @@ import {
   createNodePtyProcess,
   type DisposableLike,
   hasTmuxSession,
+  isShellIntegrationBootstrapCommand,
+  isShellSourceLikeCommand,
+  isTerminalProtocolJunkCommand,
   isTmuxAvailable,
   killTmuxSession,
   ManagedShellPseudoterminal,
   type ManagedShellCommandEndEvent,
   type ManagedShellCommandStartEvent,
+  type ManagedShellCwdChangeEvent,
   type PersistentSessionKiller,
   type PseudoterminalLike,
   type PtyProcessExit,
@@ -341,9 +348,15 @@ export class TerminalManager {
 
     let terminal = this.terminalBySessionId.get(sessionId) ?? this.findTerminal(session);
     const willRecreate = !terminal || terminal.exitStatus;
+    const shouldRestorePlainCommand = isPlainTerminalSession(session)
+      && isRestorableManagedShellCommand(session.commandLine)
+      && this.shouldKeepPersistentSession(session.id);
     if (willRecreate) {
       if (isPlainTerminalSession(session)) {
-        terminal = this.recreatePlainTerminal(session);
+        terminal = this.recreatePlainTerminal(
+          session,
+          shouldRestorePlainCommand ? session.commandLine : undefined
+        );
       } else {
         if (!this.canRecreateSavedTerminal(session)) {
           await this.options.registry.remove(sessionId);
@@ -357,7 +370,9 @@ export class TerminalManager {
     }
 
     const nextSession = willRecreate && isPlainTerminalSession(session)
-      ? resetPlainTerminalSession(session)
+      ? shouldRestorePlainCommand
+        ? session
+        : resetPlainTerminalSession(session)
       : session;
     this.registerTerminalSession(terminal, sessionId);
     await this.options.registry.upsert({
@@ -442,8 +457,8 @@ export class TerminalManager {
       return;
     }
 
-    if (this.shouldKeepPersistentAgentSession(session)) {
-      await this.detachPersistentAgentSession(session);
+    if (this.shouldKeepPersistentTerminalSession(session)) {
+      await this.detachPersistentTerminalSession(session);
       return;
     }
 
@@ -486,11 +501,14 @@ export class TerminalManager {
       return;
     }
     const session = await this.findSessionForTerminalAsync(terminal);
-    if (!session || session.profileId === 'terminal') {
+    if (!session) {
       return;
     }
-    if (this.shouldKeepPersistentAgentSession(session)) {
-      await this.detachPersistentAgentSession(session);
+    if (this.shouldKeepPersistentTerminalSession(session)) {
+      await this.detachPersistentTerminalSession(session);
+      return;
+    }
+    if (session.profileId === 'terminal') {
       return;
     }
     await this.removeSession(session.id);
@@ -504,6 +522,9 @@ export class TerminalManager {
     const commandLine = execution.commandLine.value.trim();
     const agent = detectAgentCommand(commandLine);
     let session = await this.findSessionForTerminalAsync(terminal);
+    if (session && isShellIntegrationBootstrapCommand(commandLine)) {
+      return;
+    }
     if (!session && agent) {
       session = await this.adoptAgentTerminal(terminal, execution, commandLine, agent);
     }
@@ -808,7 +829,7 @@ export class TerminalManager {
       return;
     }
 
-    if (this.shouldKeepPersistentSession(sessionId)) {
+    if (this.shouldKeepPersistentTerminalSession(session)) {
       await this.markSessionReconnecting(session, exit);
       return;
     }
@@ -850,16 +871,23 @@ export class TerminalManager {
     sessionId: string;
     cwd: string;
     env: Record<string, string>;
+    initialActiveCommandLine?: string;
   }): ManagedShellPseudoterminal {
     return new ManagedShellPseudoterminal({
       sessionId: options.sessionId,
       cwd: options.cwd,
       env: mergeProcessEnv(options.env),
+      persistentSessionName: this.useTmuxPersistence
+        ? createPersistentSessionName(options.sessionId)
+        : undefined,
+      persistentSessionKiller: this.persistentSessionKiller,
+      initialActiveCommandLine: options.initialActiveCommandLine,
       ptyFactory: this.ptyFactory,
       onOutput: (sessionId, data) => this.recordTerminalOutput(sessionId, data),
       onDimensionsChange: (sessionId, dimensions) => this.resizeOutputTracker(sessionId, dimensions),
       onCommandStart: (sessionId, event) => this.handleManagedShellCommandStart(sessionId, event),
       onCommandEnd: (sessionId, event) => this.handleManagedShellCommandEnd(sessionId, event),
+      onCwdChange: (sessionId, event) => this.handleManagedShellCwdChange(sessionId, event),
       onExit: (sessionId, exit) => this.handlePtyExit(sessionId, exit)
     });
   }
@@ -874,12 +902,21 @@ export class TerminalManager {
     }
 
     const commandLine = event.commandLine.trim();
-    if (!commandLine) {
+    if (
+      !commandLine
+      || isShellIntegrationBootstrapCommand(commandLine)
+      || isTerminalProtocolJunkCommand(commandLine)
+    ) {
       return;
     }
 
+    await (this.outputUpdateBySessionId.get(sessionId) ?? Promise.resolve()).catch(() => undefined);
+    this.outputTrackerBySessionId.delete(sessionId);
+    this.outputUpdateBySessionId.delete(sessionId);
+
     const agent = detectAgentCommand(commandLine);
     const processName = agent?.label ?? readCommandName(commandLine);
+    const cwd = inferCwdFromCommandLine(commandLine, session.cwd) ?? session.cwd;
     const executionId = this.nextExecutionId++;
     const nextSession = await this.options.registry.upsert({
       ...session,
@@ -888,6 +925,7 @@ export class TerminalManager {
       provider: agent?.provider ?? 'terminal',
       model: agent?.model ?? 'shell',
       context: 'manual',
+      cwd,
       commandLine,
       lastOutput: `Running ${commandLine}`,
       exitCode: undefined,
@@ -896,6 +934,23 @@ export class TerminalManager {
       updatedAt: this.now()
     });
     this.activeExecutionIdBySessionId.set(nextSession.id, executionId);
+    this.options.onDidUpdateSession?.();
+  }
+
+  private async handleManagedShellCwdChange(
+    sessionId: string,
+    event: ManagedShellCwdChangeEvent
+  ): Promise<void> {
+    const session = this.options.registry.get(sessionId);
+    if (!session || !event.cwd || event.cwd === session.cwd) {
+      return;
+    }
+
+    await this.options.registry.upsert({
+      ...session,
+      cwd: event.cwd,
+      updatedAt: this.now()
+    });
     this.options.onDidUpdateSession?.();
   }
 
@@ -971,7 +1026,10 @@ export class TerminalManager {
     return terminal;
   }
 
-  private recreatePlainTerminal(session: AgentSessionRecord): ManagedTerminal {
+  private recreatePlainTerminal(
+    session: AgentSessionRecord,
+    initialActiveCommandLine?: string
+  ): ManagedTerminal {
     const env = {
       MULTI_AGENT_SESSION_ID: session.id,
       MULTI_AGENT_PROFILE: 'terminal',
@@ -981,7 +1039,8 @@ export class TerminalManager {
     const pty = this.createManagedShellPty({
       sessionId: session.id,
       cwd: session.cwd,
-      env
+      env,
+      initialActiveCommandLine
     });
     const terminal = this.options.terminalApi.createTerminal({
       name: session.terminalName,
@@ -1075,10 +1134,22 @@ export class TerminalManager {
   private shouldKeepPersistentAgentSession(session: AgentSessionRecord): boolean {
     return !isPlainTerminalSession(session)
       && Boolean(session.commandLine)
+      && isExtensionManagedTerminalSession(session)
       && this.shouldKeepPersistentSession(session.id);
   }
 
-  private async detachPersistentAgentSession(session: AgentSessionRecord): Promise<void> {
+  private shouldKeepPersistentManagedShellSession(session: AgentSessionRecord): boolean {
+    return isPlainTerminalSession(session)
+      && isRestorableManagedShellCommand(session.commandLine)
+      && this.shouldKeepPersistentSession(session.id);
+  }
+
+  private shouldKeepPersistentTerminalSession(session: AgentSessionRecord): boolean {
+    return this.shouldKeepPersistentAgentSession(session)
+      || this.shouldKeepPersistentManagedShellSession(session);
+  }
+
+  private async detachPersistentTerminalSession(session: AgentSessionRecord): Promise<void> {
     this.ptyBySessionId.get(session.id)?.close();
     this.clearRuntimeSessionState(session.id);
     await this.markSessionReconnecting(session);
@@ -1088,12 +1159,13 @@ export class TerminalManager {
     return Boolean(
       session.commandLine
       && !isPlainTerminalSession(session)
+      && isExtensionManagedTerminalSession(session)
       && this.shouldKeepPersistentSession(session.id)
     );
   }
 
   private killPersistentSession(session: AgentSessionRecord): void {
-    if (!this.useTmuxPersistence || isPlainTerminalSession(session)) {
+    if (!this.useTmuxPersistence || !isExtensionManagedTerminalSession(session)) {
       return;
     }
     this.persistentSessionKiller(createPersistentSessionName(session.id));
@@ -1251,6 +1323,19 @@ function isManagedTerminal(terminal: ManagedTerminal): boolean {
   return getTerminalSessionId(terminal) !== undefined;
 }
 
+function isExtensionManagedTerminalSession(session: AgentSessionRecord): boolean {
+  return isPlainTerminalSession(session)
+    || /^Agent: .+ \[[^\]]+\]$/.test(session.terminalName);
+}
+
+function isRestorableManagedShellCommand(commandLine: string | undefined): commandLine is string {
+  return Boolean(
+    commandLine
+    && !isShellSourceLikeCommand(commandLine)
+    && !isTerminalProtocolJunkCommand(commandLine)
+  );
+}
+
 function hasExtensionPseudoterminal(terminal: ManagedTerminal): boolean {
   const options = terminal.creationOptions as TerminalOptions | undefined;
   return Boolean(options && 'pty' in options && options.pty);
@@ -1285,6 +1370,42 @@ function isProcessScanRunningOutput(
     return true;
   }
   return false;
+}
+
+function inferCwdFromCommandLine(commandLine: string, currentCwd: string): string | undefined {
+  let inferredCwd = currentCwd;
+  let changed = false;
+  for (const segment of splitShellCommandSegments(commandLine)) {
+    let executable: string;
+    let args: string[];
+    try {
+      ({ executable, args } = splitCommandLine(segment));
+    } catch {
+      return changed ? inferredCwd : undefined;
+    }
+
+    const binary = executable.split(/[\\/]/).at(-1)?.toLowerCase() ?? executable.toLowerCase();
+    if (binary !== 'cd') {
+      return changed ? inferredCwd : undefined;
+    }
+
+    const nextCwd = resolveCdTarget(inferredCwd, args[0]);
+    if (!nextCwd) {
+      return changed ? inferredCwd : undefined;
+    }
+    inferredCwd = nextCwd;
+    changed = true;
+  }
+  return changed ? inferredCwd : undefined;
+}
+
+function resolveCdTarget(currentCwd: string, target: string | undefined): string | undefined {
+  if (!target || target === '-' || target.startsWith('~')) {
+    return undefined;
+  }
+  return path.isAbsolute(target)
+    ? path.normalize(target)
+    : path.normalize(path.join(currentCwd, target));
 }
 
 function formatDetectedProcessRunningOutput(detected: DetectedAgentProcess): string {
@@ -1340,7 +1461,7 @@ function statusForAvailableTerminal(session: AgentSessionRecord): AgentSessionRe
 }
 
 function statusForRecreatedTerminal(session: AgentSessionRecord): AgentSessionRecord['status'] {
-  return isPlainTerminalSession(session) ? 'ready' : 'running';
+  return isPlainTerminalSession(session) && !session.commandLine ? 'ready' : 'running';
 }
 
 function normalizeDirectAgentCommandLine(provider: string, commandLine: string): string {

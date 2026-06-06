@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -370,6 +372,109 @@ describe('agent pseudoterminal', () => {
     expect(ends).toEqual([{ commandLine: 'codex', exitCode: 0, cwd: '/repo' }]);
   });
 
+  it('tracks a later command when a prior non-agent command never emits an end marker', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('echo ok\r');
+    terminal.handleInput?.('codex\r');
+
+    expect(starts).toEqual(['echo ok', 'codex']);
+  });
+
+  it('ignores xterm protocol responses before tracking the user command', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('\u001b[>0;276;0c\u001bP>|xterm.js(6.1.0)\u001b\\');
+    terminal.handleInput?.('codex\r');
+
+    expect(starts).toEqual(['codex']);
+    expect(process.writes).toEqual([
+      '\u001b[>0;276;0c\u001bP>|xterm.js(6.1.0)\u001b\\',
+      'codex\r'
+    ]);
+  });
+
+  it('buffers split xterm protocol responses while tracking input', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('\u001b[>0;');
+    terminal.handleInput?.('276;0c');
+    terminal.handleInput?.('codex\r');
+
+    expect(starts).toEqual(['codex']);
+    expect(process.writes).toEqual(['\u001b[>0;', '276;0c', 'codex\r']);
+  });
+
+  it('recovers tracking when an incomplete xterm string is followed by a command submit', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('\u001bP>|xterm.js(6.1.0)');
+    terminal.handleInput?.('codex\r');
+
+    expect(starts).toEqual(['codex']);
+    expect(process.writes).toEqual(['\u001bP>|xterm.js(6.1.0)', 'codex\r']);
+  });
+
   it('buffers split managed shell end markers so they are not shown as terminal output', () => {
     const process = new FakePtyProcess();
     const writes: string[] = [];
@@ -399,6 +504,314 @@ describe('agent pseudoterminal', () => {
 
     expect(writes.join('')).toBe('ok\r\n$ ');
     expect(outputs).toEqual(['ok\r\n']);
+    expect(ends).toEqual([{ commandLine: 'echo ok', exitCode: 0, cwd: '/repo' }]);
+  });
+
+  it('reports cwd markers even when no command is active', () => {
+    const process = new FakePtyProcess();
+    const cwdChanges: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: () => undefined,
+      onCommandEnd: () => undefined,
+      onCwdChange: (_sessionId, event) => {
+        cwdChanges.push(event.cwd);
+      },
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    process.emitData('\u001b]633;MultiAgentEnd;0;/repo/packages/app\u0007$ ');
+
+    expect(cwdChanges).toEqual(['/repo/packages/app']);
+  });
+
+  it('can attach managed shell sessions through tmux for reload recovery', () => {
+    const process = new FakePtyProcess();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      persistentSessionName: 'multi-agent-terminal-1',
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return process;
+      },
+      onOutput: () => undefined,
+      onCommandStart: () => undefined,
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+
+    expect(spawns[0]).toMatchObject({
+      executable: 'sh',
+      args: [
+        '-lc',
+        expect.stringContaining('exec tmux attach-session -t multi-agent-terminal-1')
+      ],
+      options: {
+        cwd: '/repo',
+        cols: 80,
+        rows: 24
+      }
+    });
+    expect(spawns[0]?.args[1]).toContain('tmux new-session -d -s multi-agent-terminal-1');
+    expect(spawns[0]?.args[1]).toContain('/bin/bash --rcfile');
+    const rcFile = spawns[0]?.args[1].match(/--rcfile ([^ ]+)/)?.[1];
+    expect(rcFile).toBeDefined();
+    const bashrc = readFileSync(rcFile!, 'utf8');
+    expect(bashrc).toContain('$TMUX');
+    expect(bashrc).toContain('\\033Ptmux;\\033\\033]633;MultiAgentEnd');
+    expect(bashrc).toContain('\\007\\033\\\\');
+  });
+
+  it('injects cwd markers into zsh shells through a temporary zshrc', () => {
+    const process = new FakePtyProcess();
+    const spawns: Array<{ executable: string; args: string[]; options: PtySpawnOptions }> = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: { HOME: '/home/me', ZDOTDIR: '/home/me/.config/zsh' },
+      shellPath: '/bin/zsh',
+      ptyFactory: (executable, args, options) => {
+        spawns.push({ executable, args, options });
+        return process;
+      },
+      onOutput: () => undefined,
+      onCommandStart: () => undefined,
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+
+    expect(spawns[0]).toMatchObject({
+      executable: '/bin/zsh',
+      args: ['-i']
+    });
+    expect(spawns[0]?.options.env.ZDOTDIR).toMatch(/multi-agent-shell-/);
+    expect(spawns[0]?.options.env.MULTI_AGENT_ORIGINAL_ZDOTDIR).toBe('/home/me/.config/zsh');
+    const zshrc = readFileSync(`${spawns[0]?.options.env.ZDOTDIR}/.zshrc`, 'utf8');
+    expect(zshrc).toContain('MultiAgentEnd');
+    expect(zshrc).toContain('$TMUX');
+    expect(zshrc).toContain('\\033Ptmux;\\033\\033]633;MultiAgentEnd');
+    expect(zshrc).toContain('\\007\\033\\\\');
+    expect(zshrc).toContain('add-zsh-hook precmd __multi_agent_precmd');
+  });
+
+  it('detaches persistent managed shell sessions unless explicitly asked to kill them', () => {
+    const process = new FakePtyProcess();
+    const killedSessions: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      persistentSessionName: 'multi-agent-terminal-1',
+      persistentSessionKiller: (sessionName) => {
+        killedSessions.push(sessionName);
+      },
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: () => undefined,
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.close();
+
+    expect(process.killed).toBe(true);
+    expect(killedSessions).toEqual([]);
+
+    const removableTerminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-2',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      persistentSessionName: 'multi-agent-terminal-2',
+      persistentSessionKiller: (sessionName) => {
+        killedSessions.push(sessionName);
+      },
+      ptyFactory: () => new FakePtyProcess(),
+      onOutput: () => undefined,
+      onCommandStart: () => undefined,
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    removableTerminal.open(undefined);
+    removableTerminal.close({ killPersistentSession: true });
+
+    expect(killedSessions).toEqual(['multi-agent-terminal-2']);
+  });
+
+  it('keeps restored interactive commands active until the shell marker ends them', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const ends: Array<{ commandLine: string; exitCode: number; cwd: string }> = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      initialActiveCommandLine: 'codex',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: (_sessionId, event) => {
+        ends.push(event);
+      },
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('continue the previous task\r');
+    process.emitData('\u001b]633;MultiAgentEnd;0;/repo\u0007$ ');
+
+    expect(starts).toEqual([]);
+    expect(ends).toEqual([{ commandLine: 'codex', exitCode: 0, cwd: '/repo' }]);
+  });
+
+  it('ignores VS Code shell integration source commands before tracking the user command', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('source /home/me/.cursor-server/bin/abc/out/vs/workbench/contrib/terminal/common/scripts/shellIntegration-bash.sh\r');
+    terminal.handleInput?.('codex\r');
+
+    expect(starts).toEqual(['codex']);
+    expect(process.writes).toEqual([
+      'source /home/me/.cursor-server/bin/abc/out/vs/workbench/contrib/terminal/common/scripts/shellIntegration-bash.sh\r',
+      'codex\r'
+    ]);
+  });
+
+  it('ignores locate-shell-integration and VSCODE_SHELL_INTEGRATION source bootstraps', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('source "$(code --locate-shell-integration-path bash)"\r');
+    terminal.handleInput?.('source "$VSCODE_SHELL_INTEGRATION"\r');
+    terminal.handleInput?.('codex\r');
+
+    expect(starts).toEqual(['codex']);
+  });
+
+  it('ignores builtin source shell integration bootstraps and a startup bare source command', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('source\r');
+    terminal.handleInput?.('builtin source /tmp/vscode-shell-integration.sh\r');
+    terminal.handleInput?.('codex\r');
+
+    expect(starts).toEqual(['codex']);
+  });
+
+  it('ignores dot-sourced VS Code shell integration commands', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: () => undefined,
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('. /home/me/.vscode-server/bin/abc/out/vs/workbench/contrib/terminal/common/scripts/shellIntegration-bash.sh\r');
+    terminal.handleInput?.('claude\r');
+
+    expect(starts).toEqual(['claude']);
+  });
+
+  it('still tracks ordinary user source commands after a real command has run', () => {
+    const process = new FakePtyProcess();
+    const starts: string[] = [];
+    const ends: Array<{ commandLine: string; exitCode: number; cwd: string }> = [];
+    const terminal = new ManagedShellPseudoterminal({
+      sessionId: 'terminal-1',
+      cwd: '/repo',
+      env: {},
+      shellPath: '/bin/bash',
+      ptyFactory: () => process,
+      onOutput: () => undefined,
+      onCommandStart: (_sessionId, event) => {
+        starts.push(event.commandLine);
+      },
+      onCommandEnd: (_sessionId, event) => {
+        ends.push(event);
+      },
+      onExit: () => undefined
+    });
+
+    terminal.open(undefined);
+    terminal.handleInput?.('echo ok\r');
+    process.emitData('\u001b]633;MultiAgentEnd;0;/repo\u0007$ ');
+    terminal.handleInput?.('source ./env.sh\r');
+
+    expect(starts).toEqual(['echo ok', 'source ./env.sh']);
     expect(ends).toEqual([{ commandLine: 'echo ok', exitCode: 0, cwd: '/repo' }]);
   });
 });
