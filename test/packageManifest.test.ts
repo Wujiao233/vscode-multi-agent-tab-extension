@@ -64,19 +64,51 @@ describe('package manifest', () => {
     });
   });
 
-  it('includes package metadata required for warning-free VSIX packaging', () => {
-    const repository = (packageJson as {
+  it('includes public package metadata required for marketplace publishing', () => {
+    const manifest = packageJson as typeof packageJson & {
+      bugs?: {
+        url?: string;
+      };
+      homepage?: string;
+      icon?: string;
+      keywords?: string[];
+      private?: boolean;
       repository?: {
         type?: string;
         url?: string;
       };
-    }).repository;
+    };
+    const repository = manifest.repository;
     expect(repository).toEqual({
       type: 'git',
-      url: 'file:.'
+      url: 'https://github.com/Wujiao233/vscode-multi-agent-tab-extension.git'
     });
-    expect(packageJson.license).toBe('UNLICENSED');
+    expect(manifest.publisher).toBe('wujiao233');
+    expect(manifest.private).toBe(false);
+    expect(manifest.license).toBe('MIT');
+    expect(manifest.homepage).toBe('https://github.com/Wujiao233/vscode-multi-agent-tab-extension#readme');
+    expect(manifest.bugs).toEqual({
+      url: 'https://github.com/Wujiao233/vscode-multi-agent-tab-extension/issues'
+    });
+    expect(manifest.keywords).toEqual(expect.arrayContaining([
+      'ai',
+      'agents',
+      'codex',
+      'claude',
+      'terminal',
+      'remote-ssh',
+      'cursor'
+    ]));
+    expect(manifest.icon).toBe('resources/marketplace-icon.png');
     expect(existsSync('LICENSE')).toBe(true);
-    expect(readFileSync('LICENSE', 'utf8')).toContain('UNLICENSED');
+    expect(readFileSync('LICENSE', 'utf8')).toContain('MIT License');
+    expect(existsSync('CHANGELOG.md')).toBe(true);
+    expect(existsSync('resources/marketplace-icon.png')).toBe(true);
+    expect(packageJson.scripts).toMatchObject({
+      'vscode:prepublish': 'npm run compile',
+      'package:vsix': 'vsce package --githubBranch main',
+      'publish:vscode': 'vsce publish --pat "$VSCE_PAT" --skip-duplicate',
+      'publish:openvsx': 'ovsx publish --pat "$OVSX_PAT" --skip-duplicate'
+    });
   });
 });

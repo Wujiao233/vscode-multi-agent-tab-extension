@@ -1,14 +1,42 @@
 .git/**
+.github/**
 .omx/**
 .agents/**
 .codex/**
+
+# Local/editor and development files
+.vscode/**
+*.log
+*.vsix
 .npmignore
-node_modules/**
-!node_modules/node-pty/**
+.env
+.env.*
+AGENTS.md
+
+# Source and tests are bundled into dist/extension.js.
 src/**
 test/**
 scripts/**
 *.ts
 tsconfig.json
 vitest.config.ts
+coverage/**
+.vitest/**
+*.tsbuildinfo
+
+# Keep production dependencies, but trim native dependency development payload.
+node_modules/**
+!node_modules/node-pty/**
+node_modules/node-pty/src/**
+node_modules/node-pty/deps/**
+node_modules/node-pty/scripts/**
+node_modules/node-pty/third_party/**
+node_modules/node-pty/node-addon-api/**
+node_modules/node-pty/**/*.test.*
+node_modules/node-pty/**/*.map
+node_modules/node-pty/**/*.pdb
+node_modules/node-pty/**/*.mk
+node_modules/node-pty/**/Makefile
+
+# npm metadata is not needed at extension runtime.
 package-lock.json

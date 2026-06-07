@@ -2,13 +2,13 @@
   "name": "vscode-multi-agent-tab-extension",
   "displayName": "Multi Agent Sessions",
   "description": "Launch and reconnect Codex, Claude, and other code-agent sessions from a VS Code activity-bar view.",
-  "version": "0.0.18",
-  "publisher": "local-dev",
-  "private": true,
-  "license": "UNLICENSED",
+  "version": "0.1.0",
+  "publisher": "wujiao233",
+  "private": false,
+  "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "file:."
+    "url": "https://github.com/Wujiao233/vscode-multi-agent-tab-extension.git"
   },
   "engines": {
     "vscode": "^1.95.0"
@@ -206,18 +206,44 @@
     "bundle": "node scripts/esbuild.mjs",
     "compile": "npm run typecheck && npm run bundle",
     "test": "vitest run",
-    "typecheck": "tsc -p tsconfig.json --noEmit"
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "vscode:prepublish": "npm run compile",
+    "package:vsix": "vsce package --githubBranch main",
+    "publish:vscode": "vsce publish --pat \"$VSCE_PAT\" --skip-duplicate",
+    "publish:openvsx": "ovsx publish --pat \"$OVSX_PAT\" --skip-duplicate",
+    "publish:all": "npm run package:vsix && vsce publish --packagePath *.vsix --pat \"$VSCE_PAT\" --skip-duplicate && ovsx publish --packagePath *.vsix --pat \"$OVSX_PAT\" --skip-duplicate"
   },
   "devDependencies": {
     "@types/node": "^22.15.30",
     "@types/vscode": "^1.95.0",
     "@vscode/test-electron": "^2.5.2",
+    "@vscode/vsce": "^3.9.2",
     "esbuild": "^0.25.5",
+    "ovsx": "^1.0.0",
     "typescript": "^5.8.3",
     "vitest": "^3.2.2"
   },
   "dependencies": {
     "@xterm/headless": "^6.0.0",
     "node-pty": "^1.1.0"
-  }
+  },
+  "homepage": "https://github.com/Wujiao233/vscode-multi-agent-tab-extension#readme",
+  "bugs": {
+    "url": "https://github.com/Wujiao233/vscode-multi-agent-tab-extension/issues"
+  },
+  "keywords": [
+    "ai",
+    "agents",
+    "codex",
+    "claude",
+    "terminal",
+    "remote-ssh",
+    "cursor"
+  ],
+  "icon": "resources/marketplace-icon.png",
+  "galleryBanner": {
+    "color": "#111827",
+    "theme": "dark"
+  },
+  "pricing": "Free"
 }
