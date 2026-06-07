@@ -67,4 +67,71 @@ describe('session registry', () => {
     expect(local.list()).toEqual([]);
     expect(remote.list().map((session) => session.id)).toEqual(['remote-session']);
   });
+
+  it('marks a session unread when it moves from running to ready', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+
+    await registry.upsert(makeSession('session-1'));
+    await registry.upsert({
+      ...registry.get('session-1')!,
+      status: 'ready'
+    });
+
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'ready',
+      hasUnread: true
+    });
+  });
+
+  it('marks a session unread when it moves from running to waiting', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+
+    await registry.upsert(makeSession('session-1'));
+    await registry.upsert({
+      ...registry.get('session-1')!,
+      status: 'waiting'
+    });
+
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'waiting',
+      hasUnread: true
+    });
+  });
+
+  it('clears unread state without changing update ordering metadata', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+
+    await registry.upsert({
+      ...makeSession('session-1'),
+      status: 'ready',
+      hasUnread: true,
+      updatedAt: '2026-06-04T00:00:10.000Z'
+    });
+
+    await registry.markRead('session-1');
+
+    expect(registry.get('session-1')).toMatchObject({
+      hasUnread: false,
+      updatedAt: '2026-06-04T00:00:10.000Z'
+    });
+  });
+
+  it('clears stale unread state when a session starts running again', async () => {
+    const registry = new SessionRegistry(new MemoryState(), 'workspace-key');
+
+    await registry.upsert({
+      ...makeSession('session-1'),
+      status: 'ready',
+      hasUnread: true
+    });
+    await registry.upsert({
+      ...registry.get('session-1')!,
+      status: 'running'
+    });
+
+    expect(registry.get('session-1')).toMatchObject({
+      status: 'running',
+      hasUnread: false
+    });
+  });
 });

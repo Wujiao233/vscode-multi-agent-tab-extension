@@ -108,6 +108,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       }
       if (opened) {
         viewProvider.selectSession(id);
+        await registry.markRead(id);
       }
       viewProvider.refresh();
     }),

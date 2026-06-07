@@ -8,6 +8,7 @@ export interface SessionWebviewItemModel {
   status: string;
   statusLabel: string;
   profileLabel: string;
+  hasUnread?: boolean;
   title: string;
   meta: string;
   output: string;
@@ -26,21 +27,23 @@ export interface RenderSessionsHtmlOptions {
 
 export function toSessionWebviewItemModel(session: AgentSessionRecord): SessionWebviewItemModel {
   const lastOutput = normalizeStoredAgentOutput(session.lastOutput, session.provider);
+  const statusLabel = formatStatusLabel(session.status);
   return {
     id: session.id,
     provider: session.provider,
     providerIcon: providerIcon(session),
     status: session.status,
-    statusLabel: session.status,
+    statusLabel,
     profileLabel: session.profileLabel,
-    title: `${session.status} · ${session.profileLabel}`,
+    ...(session.hasUnread ? { hasUnread: true } : {}),
+    title: `${statusLabel} · ${session.profileLabel}`,
     meta: session.cwd,
     output: truncate(lastOutput, 140),
     tooltip: [
       session.profileLabel,
       `Provider: ${session.provider}`,
       `Model: ${session.model}`,
-      `Status: ${session.status}`,
+      `Status: ${statusLabel}`,
       ...(session.exitCode === undefined ? [] : [`Exit code: ${session.exitCode}`]),
       `Context: ${session.context}`,
       `CWD: ${session.cwd}`,
@@ -184,9 +187,41 @@ export function renderSessionsHtml(options: RenderSessionsHtmlOptions): string {
       background: var(--vscode-charts-blue);
     }
     .status-ready .status-dot { background: var(--vscode-testing-iconPassed); }
-    .status-running .status-dot { background: var(--vscode-progressBar-background); }
+    .status-running .status-dot {
+      width: 8px;
+      height: 8px;
+      background: transparent;
+      border: 1.5px solid var(--vscode-progressBar-background);
+      border-top-color: transparent;
+      animation: status-spin 0.9s linear infinite;
+    }
     .status-waiting .status-dot { background: var(--vscode-testing-iconQueued); }
     .status-stopping .status-dot { background: var(--vscode-testing-iconErrored); }
+    .unread-dot {
+      position: absolute;
+      top: 7px;
+      right: 29px;
+      width: 7px;
+      height: 7px;
+      border-radius: 999px;
+      background: var(--vscode-badge-background);
+      box-shadow: 0 0 0 2px var(--vscode-sideBar-background);
+    }
+    .session-card:hover .unread-dot,
+    .session-card:focus .unread-dot,
+    .session-card.selected .unread-dot {
+      box-shadow: 0 0 0 2px currentColor;
+    }
+    @keyframes status-spin {
+      to { transform: rotate(360deg); }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .status-running .status-dot {
+        animation: none;
+        background: var(--vscode-progressBar-background);
+        border: 0;
+      }
+    }
     .close-button {
       opacity: 0;
       align-self: start;
@@ -292,10 +327,15 @@ function renderGroups(
 function renderItem(item: SessionWebviewItemModel, iconUris: Record<string, string>, selected: boolean): string {
   const iconUri = iconUris[item.providerIcon] ?? iconUris['agent.svg'];
   const selectedClass = selected ? ' selected' : '';
+  const unreadClass = item.hasUnread ? ' unread' : '';
   const iconClass = `provider-icon-${providerIconClass(item.providerIcon)}`;
   const iconStyle = `--provider-icon: url('${iconUri}')`;
-  return `<article class="session-card status-${escapeAttribute(item.status)}${selectedClass}" role="option" tabindex="0" title="${escapeAttribute(item.tooltip)}" data-command="open" data-session-id="${escapeAttribute(item.id)}">
+  const unreadMarker = item.hasUnread
+    ? '<span class="unread-dot" role="img" aria-label="Unread update" title="Unread update"></span>'
+    : '';
+  return `<article class="session-card status-${escapeAttribute(item.status)}${unreadClass}${selectedClass}" role="option" tabindex="0" title="${escapeAttribute(item.tooltip)}" data-command="open" data-session-id="${escapeAttribute(item.id)}">
   <span class="provider-icon ${escapeAttribute(iconClass)}" style="${escapeAttribute(iconStyle)}" role="img" aria-label="${escapeAttribute(item.provider)}"></span>
+  ${unreadMarker}
   <div class="session-content">
     <div class="session-line session-title"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(item.title)}</div>
     <div class="session-line session-meta">${escapeHtml(item.meta)}</div>
@@ -335,6 +375,10 @@ function providerIcon(session: AgentSessionRecord): string {
     return 'claude.svg';
   }
   return 'agent.svg';
+}
+
+function formatStatusLabel(status: AgentSessionRecord['status']): string {
+  return status === 'running' ? 'working' : status;
 }
 
 function providerIconClass(iconFileName: string): string {

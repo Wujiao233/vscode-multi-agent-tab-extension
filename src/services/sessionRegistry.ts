@@ -31,9 +31,11 @@ export class SessionRegistry {
   async upsert(
     session: Omit<AgentSessionRecord, 'workspaceKey'> | AgentSessionRecord
   ): Promise<AgentSessionRecord> {
+    const current = this.get(session.id);
     const next: AgentSessionRecord = {
       ...session,
-      workspaceKey: this.workspaceKey
+      workspaceKey: this.workspaceKey,
+      hasUnread: resolveUnreadState(current, session)
     };
     const retained = this.readAll().filter((existing) => (
       existing.workspaceKey !== this.workspaceKey || existing.id !== next.id
@@ -59,6 +61,21 @@ export class SessionRegistry {
     });
   }
 
+  async markRead(id: string): Promise<AgentSessionRecord | undefined> {
+    const current = this.get(id);
+    if (!current) {
+      return undefined;
+    }
+    if (!current.hasUnread) {
+      return current;
+    }
+
+    return this.upsert({
+      ...current,
+      hasUnread: false
+    });
+  }
+
   async remove(id: string): Promise<void> {
     const retained = this.readAll().filter((session) => (
       session.workspaceKey !== this.workspaceKey || session.id !== id
@@ -74,4 +91,20 @@ export class SessionRegistry {
   private async writeAll(sessions: AgentSessionRecord[]): Promise<void> {
     await this.state.update(STORAGE_KEY, sessions);
   }
+}
+
+function resolveUnreadState(
+  current: AgentSessionRecord | undefined,
+  next: Omit<AgentSessionRecord, 'workspaceKey'> | AgentSessionRecord
+): boolean | undefined {
+  if (current?.status === 'running' && (next.status === 'ready' || next.status === 'waiting')) {
+    return true;
+  }
+  if (next.status === 'running') {
+    return false;
+  }
+  if (Object.prototype.hasOwnProperty.call(next, 'hasUnread')) {
+    return next.hasUnread;
+  }
+  return current?.hasUnread;
 }

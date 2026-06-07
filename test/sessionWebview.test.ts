@@ -79,6 +79,54 @@ describe('session webview', () => {
     expect(html).not.toContain('$(pass)');
   });
 
+  it('renders running sessions as working with an animated loading indicator', () => {
+    const html = renderSessionsHtml({
+      items: [toSessionWebviewItemModel({
+        ...session,
+        status: 'running'
+      })],
+      codexIconUri: 'vscode-resource://codex.svg',
+      claudeIconUri: 'vscode-resource://claude.svg',
+      agentIconUri: 'vscode-resource://agent.svg',
+      nonce: 'nonce-1'
+    });
+
+    expect(toSessionWebviewItemModel({
+      ...session,
+      status: 'running'
+    })).toMatchObject({
+      status: 'running',
+      statusLabel: 'working',
+      title: 'working · Codex'
+    });
+    expect(html).toContain('class="session-card status-running"');
+    expect(html).toContain('animation: status-spin');
+    expect(html).toContain('@media (prefers-reduced-motion: reduce)');
+  });
+
+  it('renders unread session markers', () => {
+    const html = renderSessionsHtml({
+      items: [toSessionWebviewItemModel({
+        ...session,
+        hasUnread: true
+      })],
+      codexIconUri: 'vscode-resource://codex.svg',
+      claudeIconUri: 'vscode-resource://claude.svg',
+      agentIconUri: 'vscode-resource://agent.svg',
+      nonce: 'nonce-1'
+    });
+
+    expect(toSessionWebviewItemModel({
+      ...session,
+      hasUnread: true
+    })).toMatchObject({
+      hasUnread: true
+    });
+    expect(html).toContain('class="session-card status-ready unread"');
+    expect(html).toContain('class="unread-dot"');
+    expect(html).toContain('Unread update');
+  });
+
   it('groups session cards by working directory', () => {
     const html = renderSessionsHtml({
       items: [

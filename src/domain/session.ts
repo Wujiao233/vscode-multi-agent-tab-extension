@@ -26,6 +26,7 @@ export interface AgentSessionRecord {
   createdAt: string;
   updatedAt: string;
   status: SessionStatus;
+  hasUnread?: boolean;
   exitCode?: number;
   exitReason?: string;
 }

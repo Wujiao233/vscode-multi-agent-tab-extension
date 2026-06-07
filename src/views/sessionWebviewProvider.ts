@@ -23,9 +23,12 @@ type WebviewMessage = {
   sessionId?: string;
 };
 
+const REFRESH_THROTTLE_MS = 60;
+
 export class SessionWebviewProvider implements vscode.WebviewViewProvider {
   private webviewView: vscode.WebviewView | undefined;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private hasPendingRefresh = false;
   private selectedSessionId: string | undefined;
 
   constructor(private readonly options: SessionWebviewProviderOptions) {}
@@ -49,12 +52,23 @@ export class SessionWebviewProvider implements vscode.WebviewViewProvider {
       return;
     }
     if (this.refreshTimer) {
-      clearTimeout(this.refreshTimer);
+      this.hasPendingRefresh = true;
+      return;
     }
+    this.renderNow();
+    this.scheduleRefreshWindow();
+  }
+
+  private scheduleRefreshWindow(): void {
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
+      if (!this.hasPendingRefresh) {
+        return;
+      }
+      this.hasPendingRefresh = false;
       this.renderNow();
-    }, 60);
+      this.scheduleRefreshWindow();
+    }, REFRESH_THROTTLE_MS);
   }
 
   selectSession(sessionId: string | undefined): void {
@@ -67,8 +81,10 @@ export class SessionWebviewProvider implements vscode.WebviewViewProvider {
     }
 
     const webview = this.webviewView.webview;
+    const sessions = this.getSessions();
+    this.webviewView.badge = createUnreadBadge(sessions);
     webview.html = renderSessionsHtml({
-      items: this.getSessions().map(toSessionWebviewItemModel),
+      items: sessions.map(toSessionWebviewItemModel),
       codexIconUri: this.iconUri(webview, 'codex.svg'),
       claudeIconUri: this.iconUri(webview, 'claude.svg'),
       agentIconUri: this.iconUri(webview, 'agent.svg'),
@@ -106,9 +122,12 @@ export class SessionWebviewProvider implements vscode.WebviewViewProvider {
         this.selectedSessionId = message.sessionId;
         this.renderNow();
         {
-          const opened = await this.options.onOpenSession(message.sessionId ?? '');
+          const sessionId = message.sessionId ?? '';
+          const opened = await this.options.onOpenSession(sessionId);
           if (opened === false && this.selectedSessionId === message.sessionId) {
             this.selectedSessionId = undefined;
+          } else if (sessionId) {
+            await this.options.registry.markRead(sessionId);
           }
         }
         break;
@@ -143,4 +162,16 @@ function createNonce(): string {
     value += alphabet[Math.floor(Math.random() * alphabet.length)];
   }
   return value;
+}
+
+function createUnreadBadge(sessions: AgentSessionRecord[]): vscode.ViewBadge | undefined {
+  const unreadCount = sessions.filter((session) => session.hasUnread).length;
+  if (unreadCount === 0) {
+    return undefined;
+  }
+
+  return {
+    value: unreadCount,
+    tooltip: `${unreadCount} unread agent update${unreadCount === 1 ? '' : 's'}`
+  };
 }
