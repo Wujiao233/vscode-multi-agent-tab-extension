@@ -104,6 +104,22 @@ describe('session webview', () => {
     expect(html).toContain('@media (prefers-reduced-motion: reduce)');
   });
 
+  it('opens session cards on pointer down so refresh churn cannot swallow the click', () => {
+    const html = renderSessionsHtml({
+      items: [toSessionWebviewItemModel(session)],
+      codexIconUri: 'vscode-resource://codex.svg',
+      claudeIconUri: 'vscode-resource://claude.svg',
+      agentIconUri: 'vscode-resource://agent.svg',
+      nonce: 'nonce-1'
+    });
+
+    expect(html).toContain("const immediateOpenEvent = window.PointerEvent ? 'pointerdown' : 'mousedown';");
+    expect(html).toContain('document.addEventListener(immediateOpenEvent, (event) => {');
+    expect(html).toContain("target.dataset.command !== 'open'");
+    expect(html).toContain('lastImmediateOpenSessionId = card.dataset.sessionId;');
+    expect(html).toContain('if (target.dataset.command === \'open\' && target.dataset.sessionId === lastImmediateOpenSessionId)');
+  });
+
   it('renders unread session markers', () => {
     const html = renderSessionsHtml({
       items: [toSessionWebviewItemModel({
@@ -123,8 +139,13 @@ describe('session webview', () => {
       hasUnread: true
     });
     expect(html).toContain('class="session-card status-ready unread"');
+    expect(html).toContain('class="session-leading"');
     expect(html).toContain('class="unread-dot"');
     expect(html).toContain('Unread update');
+    expect(html).not.toContain('right: 29px;');
+    expect(html.indexOf('class="session-leading"')).toBeLessThan(html.indexOf('class="session-content"'));
+    expect(html.indexOf('class="provider-icon provider-icon-codex"')).toBeLessThan(html.indexOf('class="unread-dot"'));
+    expect(html.indexOf('class="unread-dot"')).toBeLessThan(html.indexOf('class="session-content"'));
   });
 
   it('groups session cards by working directory', () => {

@@ -143,6 +143,14 @@ export function renderSessionsHtml(options: RenderSessionsHtmlOptions): string {
       background: var(--vscode-list-activeSelectionBackground);
       color: var(--vscode-list-activeSelectionForeground);
     }
+    .session-leading {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-self: center;
+      gap: 4px;
+      width: 18px;
+    }
     .provider-icon {
       display: inline-block;
       width: 16px;
@@ -198,19 +206,19 @@ export function renderSessionsHtml(options: RenderSessionsHtmlOptions): string {
     .status-waiting .status-dot { background: var(--vscode-testing-iconQueued); }
     .status-stopping .status-dot { background: var(--vscode-testing-iconErrored); }
     .unread-dot {
-      position: absolute;
-      top: 7px;
-      right: 29px;
       width: 7px;
       height: 7px;
+      flex: 0 0 auto;
       border-radius: 999px;
       background: var(--vscode-badge-background);
       box-shadow: 0 0 0 2px var(--vscode-sideBar-background);
     }
-    .session-card:hover .unread-dot,
+    .session-card:hover .unread-dot {
+      box-shadow: 0 0 0 2px var(--vscode-list-hoverBackground, var(--vscode-sideBar-background));
+    }
     .session-card:focus .unread-dot,
     .session-card.selected .unread-dot {
-      box-shadow: 0 0 0 2px currentColor;
+      box-shadow: 0 0 0 2px var(--vscode-list-activeSelectionBackground, var(--vscode-sideBar-background));
     }
     @keyframes status-spin {
       to { transform: rotate(360deg); }
@@ -255,6 +263,7 @@ export function renderSessionsHtml(options: RenderSessionsHtmlOptions): string {
   <script nonce="${escapeAttribute(options.nonce)}">
     const vscode = acquireVsCodeApi();
     let selectedId = undefined;
+    let lastImmediateOpenSessionId = undefined;
 
     function post(command, sessionId) {
       vscode.postMessage({ command, sessionId });
@@ -270,6 +279,23 @@ export function renderSessionsHtml(options: RenderSessionsHtmlOptions): string {
       }
     }
 
+    const immediateOpenEvent = window.PointerEvent ? 'pointerdown' : 'mousedown';
+    document.addEventListener(immediateOpenEvent, (event) => {
+      const target = event.target.closest('[data-command]');
+      if (!target || target.dataset.command !== 'open') {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const card = target.closest('.session-card');
+      if (!card) {
+        return;
+      }
+      select(card);
+      lastImmediateOpenSessionId = card.dataset.sessionId;
+      post('open', card.dataset.sessionId);
+    });
+
     document.addEventListener('click', (event) => {
       const target = event.target.closest('[data-command]');
       if (!target) {
@@ -277,6 +303,11 @@ export function renderSessionsHtml(options: RenderSessionsHtmlOptions): string {
       }
       event.preventDefault();
       event.stopPropagation();
+      if (target.dataset.command === 'open' && target.dataset.sessionId === lastImmediateOpenSessionId) {
+        lastImmediateOpenSessionId = undefined;
+        return;
+      }
+      lastImmediateOpenSessionId = undefined;
       const card = target.closest('.session-card');
       if (card) {
         select(card);
@@ -334,8 +365,10 @@ function renderItem(item: SessionWebviewItemModel, iconUris: Record<string, stri
     ? '<span class="unread-dot" role="img" aria-label="Unread update" title="Unread update"></span>'
     : '';
   return `<article class="session-card status-${escapeAttribute(item.status)}${unreadClass}${selectedClass}" role="option" tabindex="0" title="${escapeAttribute(item.tooltip)}" data-command="open" data-session-id="${escapeAttribute(item.id)}">
-  <span class="provider-icon ${escapeAttribute(iconClass)}" style="${escapeAttribute(iconStyle)}" role="img" aria-label="${escapeAttribute(item.provider)}"></span>
-  ${unreadMarker}
+  <span class="session-leading">
+    <span class="provider-icon ${escapeAttribute(iconClass)}" style="${escapeAttribute(iconStyle)}" role="img" aria-label="${escapeAttribute(item.provider)}"></span>
+    ${unreadMarker}
+  </span>
   <div class="session-content">
     <div class="session-line session-title"><span class="status-dot" aria-hidden="true"></span>${escapeHtml(item.title)}</div>
     <div class="session-line session-meta">${escapeHtml(item.meta)}</div>
