@@ -8,6 +8,7 @@
 .vscode/**
 *.log
 *.vsix
+.gitignore
 .npmignore
 .env
 .env.*
@@ -23,6 +24,7 @@ vitest.config.ts
 coverage/**
 .vitest/**
 *.tsbuildinfo
+dist/**/*.map
 
 # Keep production dependencies, but trim native dependency development payload.
 node_modules/**
