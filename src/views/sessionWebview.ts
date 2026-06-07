@@ -279,6 +279,33 @@ export function renderSessionsHtml(options: RenderSessionsHtmlOptions): string {
       }
     }
 
+    window.addEventListener('message', (event) => {
+      const message = event.data;
+      if (!message || message.command !== 'patchSessionOutput' || !Array.isArray(message.updates)) {
+        return;
+      }
+
+      for (const update of message.updates) {
+        if (!update || typeof update.id !== 'string') {
+          continue;
+        }
+        const card = Array.from(document.querySelectorAll('.session-card')).find((card) => (
+          card.dataset.sessionId === update.id
+        ));
+        if (!card) {
+          continue;
+        }
+
+        const outputNode = card.querySelector('.session-output');
+        if (outputNode && typeof update.output === 'string') {
+          outputNode.textContent = update.output || 'No agent output yet';
+        }
+        if (typeof update.tooltip === 'string') {
+          card.title = update.tooltip;
+        }
+      }
+    });
+
     const immediateOpenEvent = window.PointerEvent ? 'pointerdown' : 'mousedown';
     document.addEventListener(immediateOpenEvent, (event) => {
       const target = event.target.closest('[data-command]');

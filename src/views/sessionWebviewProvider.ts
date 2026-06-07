@@ -5,6 +5,7 @@ import { isActiveStatus } from '../domain/session.js';
 import type { SessionRegistry } from '../services/sessionRegistry.js';
 import {
   renderSessionsHtml,
+  type SessionWebviewItemModel,
   toSessionWebviewItemModel
 } from './sessionWebview.js';
 
@@ -23,18 +24,31 @@ type WebviewMessage = {
   sessionId?: string;
 };
 
+type SessionOutputPatch = {
+  id: string;
+  output: string;
+  tooltip: string;
+};
+
+type RenderSnapshot = {
+  structuralSignature: string;
+  outputsBySessionId: Map<string, Pick<SessionOutputPatch, 'output' | 'tooltip'>>;
+};
+
 const REFRESH_THROTTLE_MS = 60;
 
 export class SessionWebviewProvider implements vscode.WebviewViewProvider {
   private webviewView: vscode.WebviewView | undefined;
   private refreshTimer: ReturnType<typeof setTimeout> | undefined;
   private hasPendingRefresh = false;
+  private lastRenderSnapshot: RenderSnapshot | undefined;
   private selectedSessionId: string | undefined;
 
   constructor(private readonly options: SessionWebviewProviderOptions) {}
 
   resolveWebviewView(webviewView: vscode.WebviewView): void {
     this.webviewView = webviewView;
+    this.lastRenderSnapshot = undefined;
     webviewView.webview.options = {
       enableScripts: true,
       localResourceRoots: [
@@ -82,9 +96,23 @@ export class SessionWebviewProvider implements vscode.WebviewViewProvider {
 
     const webview = this.webviewView.webview;
     const sessions = this.getSessions();
+    const items = sessions.map(toSessionWebviewItemModel);
+    const nextSnapshot = createRenderSnapshot(items, this.selectedSessionId);
+    const outputPatch = createOutputPatch(this.lastRenderSnapshot, nextSnapshot);
     this.webviewView.badge = createUnreadBadge(sessions);
+    if (outputPatch && typeof webview.postMessage === 'function') {
+      this.lastRenderSnapshot = nextSnapshot;
+      if (outputPatch.length > 0) {
+        void webview.postMessage({
+          command: 'patchSessionOutput',
+          updates: outputPatch
+        });
+      }
+      return;
+    }
+
     webview.html = renderSessionsHtml({
-      items: sessions.map(toSessionWebviewItemModel),
+      items,
       codexIconUri: this.iconUri(webview, 'codex.svg'),
       claudeIconUri: this.iconUri(webview, 'claude.svg'),
       agentIconUri: this.iconUri(webview, 'agent.svg'),
@@ -92,6 +120,7 @@ export class SessionWebviewProvider implements vscode.WebviewViewProvider {
       nonce: createNonce(),
       cspSource: webview.cspSource
     });
+    this.lastRenderSnapshot = nextSnapshot;
   }
 
   private getSessions(): AgentSessionRecord[] {
@@ -153,6 +182,63 @@ export class SessionWebviewProvider implements vscode.WebviewViewProvider {
     }
     this.renderNow();
   }
+}
+
+function createRenderSnapshot(
+  items: SessionWebviewItemModel[],
+  selectedSessionId: string | undefined
+): RenderSnapshot {
+  return {
+    structuralSignature: JSON.stringify({
+      selectedSessionId: selectedSessionId ?? null,
+      items: items.map((item) => ({
+        id: item.id,
+        provider: item.provider,
+        providerIcon: item.providerIcon,
+        status: item.status,
+        statusLabel: item.statusLabel,
+        profileLabel: item.profileLabel,
+        hasUnread: item.hasUnread === true,
+        title: item.title,
+        meta: item.meta
+      }))
+    }),
+    outputsBySessionId: new Map(items.map((item) => [
+      item.id,
+      {
+        output: item.output,
+        tooltip: item.tooltip
+      }
+    ]))
+  };
+}
+
+function createOutputPatch(
+  previous: RenderSnapshot | undefined,
+  next: RenderSnapshot
+): SessionOutputPatch[] | undefined {
+  if (!previous || previous.structuralSignature !== next.structuralSignature) {
+    return undefined;
+  }
+
+  const updates: SessionOutputPatch[] = [];
+  for (const [id, output] of next.outputsBySessionId.entries()) {
+    const previousOutput = previous.outputsBySessionId.get(id);
+    if (
+      previousOutput
+      && previousOutput.output === output.output
+      && previousOutput.tooltip === output.tooltip
+    ) {
+      continue;
+    }
+
+    updates.push({
+      id,
+      output: output.output,
+      tooltip: output.tooltip
+    });
+  }
+  return updates;
 }
 
 function createNonce(): string {

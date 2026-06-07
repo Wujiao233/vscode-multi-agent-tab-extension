@@ -1,3 +1,5 @@
+import { existsSync, readFileSync } from 'node:fs';
+
 import { describe, expect, it } from 'vitest';
 import packageJson from '../package.json';
 
@@ -60,5 +62,21 @@ describe('package manifest', () => {
         default: true
       }
     });
+  });
+
+  it('includes package metadata required for warning-free VSIX packaging', () => {
+    const repository = (packageJson as {
+      repository?: {
+        type?: string;
+        url?: string;
+      };
+    }).repository;
+    expect(repository).toEqual({
+      type: 'git',
+      url: 'file:.'
+    });
+    expect(packageJson.license).toBe('UNLICENSED');
+    expect(existsSync('LICENSE')).toBe(true);
+    expect(readFileSync('LICENSE', 'utf8')).toContain('UNLICENSED');
   });
 });

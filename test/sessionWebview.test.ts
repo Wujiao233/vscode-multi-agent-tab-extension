@@ -120,6 +120,23 @@ describe('session webview', () => {
     expect(html).toContain('if (target.dataset.command === \'open\' && target.dataset.sessionId === lastImmediateOpenSessionId)');
   });
 
+  it('patches session output messages without replacing session cards', () => {
+    const html = renderSessionsHtml({
+      items: [toSessionWebviewItemModel(session)],
+      codexIconUri: 'vscode-resource://codex.svg',
+      claudeIconUri: 'vscode-resource://claude.svg',
+      agentIconUri: 'vscode-resource://agent.svg',
+      nonce: 'nonce-1'
+    });
+
+    expect(html).toContain("message.command !== 'patchSessionOutput'");
+    expect(html).toContain("card.dataset.sessionId === update.id");
+    expect(html).toContain("card.querySelector('.session-output')");
+    expect(html).toContain("outputNode.textContent = update.output || 'No agent output yet';");
+    expect(html).toContain('card.title = update.tooltip;');
+    expect(html).not.toContain('outerHTML');
+  });
+
   it('renders unread session markers', () => {
     const html = renderSessionsHtml({
       items: [toSessionWebviewItemModel({
